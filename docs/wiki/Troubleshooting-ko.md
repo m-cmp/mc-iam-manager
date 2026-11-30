@@ -28,7 +28,7 @@ docker compose logs --tail=100 mc-iam-manager
 2. 스크립트 실행 시점에 mc-iam-manager가 아직 준비되지 않음(콜드 스타트 경쟁 조건). 컨테이너는 mc-iam-manager가 *시작*되기만 기다린 뒤 60초 대기합니다.
 3. mc-infra-manager가 정상이 아니어서 Step 6(`sync-projects`)이 실패함.
 
-**해결:** 원인을 해결하고 의존 서비스가 healthy가 될 때까지 기다린 뒤 post-init 컨테이너를 재실행합니다. 단, Step 1이 이미 플랫폼 관리자를 만들었다면 재실행은 Step 1에서 HTTP 403으로 멈춥니다(다음 항목). 반복 실행해도 안전하지만, [Initial Setup의 Re-running](Initial-Setup#re-running)에 정리된 부수 효과가 있습니다.
+**해결:** 원인을 해결하고 의존 서비스가 healthy가 될 때까지 기다린 뒤 post-init 컨테이너를 재실행합니다. 플랫폼 관리자가 이미 있으면 Step 1을 건너뛰고 계속합니다. 사용 중인 시스템에서는 먼저 [재실행의 영향](Initial-Setup#re-running)을 확인합니다.
 
 ```bash
 docker rm mc-iam-manager-post-initial 2>/dev/null
@@ -39,11 +39,11 @@ curl -s http://localhost:5000/readyz        # expect {"status":"healthy"}
 
 ### post-init Step 1이 HTTP 상태 `403`으로 실패
 
-**증상:** `Platform admin init HTTP Status: 403`, `platform admin is already initialized`.
+**증상:** `Platform admin init HTTP Status: 403`이 나오고 스크립트가 Step 1에서 멈춥니다.
 
-**원인:** 플랫폼 관리자가 이미 있으면 `POST /api/initial-admin`은 다시 실행되지 않습니다. 재실행 시 정상 동작입니다.
+**원인:** 응답 본문에 `platform admin is already initialized`가 있으면 플랫폼 관리자가 이미 있는 것입니다. 현재 스크립트는 이 경우 Step 1을 건너뛰지만, 이전 버전은 여기서 멈춥니다. 본문이 다르면 프록시 등 다른 곳에서 돌려준 403입니다.
 
-**해결:** post-init 컨테이너 전체를 재실행하지 말고, 남은 단계의 API를 플랫폼 관리자 토큰으로 직접 호출합니다([Initial Setup, Re-running](Initial-Setup#re-running)).
+**해결:** `already initialized`이면 `1_setup_auto.sh`를 새 버전으로 바꾸고, [재실행의 영향](Initial-Setup#re-running)을 확인한 뒤 다시 실행합니다. 이전 스크립트를 쓴다면 남은 단계의 API를 플랫폼 관리자 토큰으로 직접 호출합니다. 다른 403이면 `MC_IAM_MANAGER_HOST`와 프록시를 확인합니다.
 
 ### post-init Step 1이 HTTP 상태 `000`으로 실패
 

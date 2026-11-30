@@ -26,7 +26,7 @@ docker compose logs --tail=100 mc-iam-manager
 2. mc-iam-manager was not ready yet when the script ran (cold-start race). The container only waits for mc-iam-manager to be *started* and then sleeps 60 seconds.
 3. mc-infra-manager is not healthy, so Step 6 (`sync-projects`) fails.
 
-**Fix:** fix the cause, wait until the dependencies are healthy, then re-run the post-init container. If Step 1 already created the platform admin, the re-run stops at Step 1 with HTTP 403 (next entries); see [Initial Setup, Re-running](Initial-Setup#re-running).
+**Fix:** fix the cause, wait until the dependencies are healthy, then re-run the post-init container. If the platform admin already exists, the re-run skips Step 1 and continues. Before re-running on a system in use, check the [re-run effects](Initial-Setup#re-running).
 
 ```bash
 docker rm mc-iam-manager-post-initial 2>/dev/null
@@ -37,11 +37,11 @@ curl -s http://localhost:5000/readyz        # expect {"status":"healthy"}
 
 ### Post-init Step 1 fails with HTTP status `403`
 
-**Symptom:** `Platform admin init HTTP Status: 403` and `platform admin is already initialized`.
+**Symptom:** `Platform admin init HTTP Status: 403`, and the script stops at Step 1.
 
-**Cause:** `POST /api/initial-admin` refuses to run again once a platform admin exists. This is expected on a re-run.
+**Cause:** if the body says `platform admin is already initialized`, the platform admin already exists. The current script skips Step 1 in this case, but older versions stop there. Any other body means the 403 came from somewhere else, such as a proxy.
 
-**Fix:** do not re-run the whole post-init container. Call the remaining steps' APIs with a platform admin token ([Initial Setup, Re-running](Initial-Setup#re-running)).
+**Fix:** for `already initialized`, update `1_setup_auto.sh` and re-run after checking the [re-run effects](Initial-Setup#re-running). With an older script, call the remaining steps' APIs with a platform admin token. For any other 403, check `MC_IAM_MANAGER_HOST` and the proxy.
 
 ### Post-init Step 1 fails with HTTP status `000`
 
