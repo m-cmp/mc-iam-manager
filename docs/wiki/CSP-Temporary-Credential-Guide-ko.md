@@ -534,7 +534,7 @@ mc-web-console → **Operations > Manage > Workspaces > Roles** → 역할 생�
 - 저장하면 항목별 결과(`mapped`, `registered_and_mapped`, `created_and_mapped`, `unchanged`, `unmapped`, `failed`)와 경고가 알림으로 나옵니다. 한 항목이 실패해도 역할은 저장됩니다.
 - API로 `cspRoles`를 보낼 때는 역할 타입(`roleTypes`)에 `csp`가 있어야 합니다(없으면 400). 매핑 API(`/api/roles/csp-roles`)는 `csp`를 자동으로 추가합니다.
 - 편집 저장 시 목록에서 뺀 매핑은 해제됩니다. 역할 타입에서 `csp`를 빼면 CSP 매핑이 모두 해제됩니다.
-- 이름 입력란의 기본값이 `MCIAM_<역할명>`이라 그대로 두면 `mciam-MCIAM_<역할명>`이 됩니다. 원하는 Role 이름으로 바꿔 넣으세요.
+- 이름 입력란에는 기본값이 없습니다. 목록에서 고르거나 원하는 Role 이름을 직접 입력합니다.
 - 새로 만들어진 Role에는 권한 정책이 없으니 5-2에서 붙입니다.
 
 **API로 할 때**: 매핑만 만드는 API(AWS에 Role을 만들지 않음, 없는 CSP Role이면 400)
@@ -819,11 +819,12 @@ GCP SAML은 Keycloak SAML 클라이언트 ID가 **WIF Provider 리소스 경로�
 | 1 | mc-web-console CSP Roles 화면의 정책 추가·해제 요청 필드가 서버와 다름 | 화면에서 정책 연결 400 | 5-2 API |
 | 2 | mc-web-console에 IdP Config 등록, `cspIdpConfigId`·SAML 클라이언트 ID 입력, 진단·readiness·신뢰 정책 점검 화면 없음. CSP Accounts의 Credential Data 예시가 실제 입력값과 다름 | 화면만으로는 일부 작업 불가 | 개발자 도구에서 API |
 | 3 | mc-web-console CSP Accounts의 계정 Validate가 결과에 문제가 있어도 성공처럼 보일 수 있음 | 실패를 놓침 | 응답의 `valid`·`results[].trustPolicy`를 직접 확인(7-3) |
-| 4 | Roles 화면 CSP Role 이름 기본값이 `MCIAM_<역할명>` | `mciam-MCIAM_<역할명>` Role이 생김 | 6-1, 이름을 직접 입력 |
 | 5 | 정책 동기화(`POST /api/csp-policies/sync`)와 DB에 문서가 없는 정책의 문서 조회(`GET /api/csp-policies/id/{id}/document`)는 계정에 `role_arn`이 있는 활성 OIDC IdP Config가 정확히 1개 있어야 함(SAML·SECRET_KEY는 쓰지 않음) | 없거나 2개 이상이면 `400 invalid_request` | 오류 메시지의 안내대로 IdP Config를 정리(비활성화하기 전에 소속 CSP Role 확인) |
 | 6 | IdP Config 연결 테스트(`/test`)는 AWS OIDC·SECRET_KEY만 지원 | SAML·GCP·Azure는 "not implemented" | 7-3 진단 |
 | 7 | SAML 발급의 STS 세션 이름이 플랫폼 관리자 계정 이름 | CloudTrail만으로 사용자 구분 불가 | mc-iam-manager 로그와 대조 |
 | 8 | Swagger UI(`/swagger/index.html`)가 인증 헤더 없이는 401 | 브라우저에서 바로 열리지 않음 | 개발자 도구에서 API |
+
+4번은 현재 화면에서 재현되지 않아 뺐습니다. 나머지 번호는 바꾸지 않았습니다.
 
 ### 10-2. 해결된 제약 (0.7.1 기준이던 것)
 
