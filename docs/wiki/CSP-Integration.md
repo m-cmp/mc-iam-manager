@@ -207,7 +207,7 @@ At runtime the CSP values (management role, provider ARN, audience) come only fr
 ## Caveats
 
 - The mc-web-console CSP Roles screen sends `roleId` / `policyId` for policy attach and detach, while the API expects `csp_role_id` / `csp_policy_id`, so attaching from that screen fails with 400. Use the API.
-- Policy sync, and reading a policy document from AWS (`GET /api/csp-policies/id/:policyId/document` for a policy without a stored document), need exactly one active OIDC IdP config with `role_arn` in the account. Otherwise they return 400 `invalid_request`. SAML and SECRET_KEY configs are not used. Stored documents are returned without calling AWS.
+- Policy sync, and reading a policy document from AWS (`GET /api/csp-policies/id/:policyId/document` for a policy without a stored document), need exactly one active OIDC IdP config with `role_arn` in the account. Otherwise they return 400 `invalid_request`. SAML and SECRET_KEY configs are not used. Stored documents are returned without calling AWS. Documents read from AWS are returned as policy JSON in the same format as stored documents (no `document` wrapper).
 - Only the first CSP role of a mapping is used.
 - If several groups grant different roles in the same workspace (and there is no direct assignment), the role with the lowest id is used ([src/repository/user_repository.go](https://github.com/m-cmp/mc-iam-manager/blob/main/src/repository/user_repository.go) `FindEffectiveUserRoleInWorkspace`).
 - `/api/auth/temp-credential-csps` returns a fixed list (AWS OIDC/SAML, GCP OIDC, Alibaba OIDC) that does not reflect the matrix above.
