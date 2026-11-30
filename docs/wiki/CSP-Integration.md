@@ -130,8 +130,8 @@ The issue and validate APIs take an optional `region`. The region is decided in 
 
 | Method | Path | Middleware | Purpose |
 |---|---|---|---|
-| POST | `/api/roles/csp` | PlatformAdmin | Create or register a CSP role (`CreateCspRoleRequest`: `cspRoleName`, `cspType`, `authMethod`, `idpIdentifier`, `iamIdentifier`, `cspIdpConfigId`, `extendedConfig`) |
-| POST | `/api/roles/csp/batch` | PlatformAdmin | Create several |
+| POST | `/api/roles/csp` | PlatformAdmin | Create or register a CSP role (`CreateCspRoleRequest`: `cspRoleName`, `cspType`, `authMethod`, `idpIdentifier`, `iamIdentifier`, `cspIdpConfigId`, `extendedConfig`). `cspRoleName` is required: surrounding spaces are removed, and `mciam-` is added if missing. For aws, the final name must be 1-64 characters of letters, digits and `+=,.@_-`; otherwise 400 |
+| POST | `/api/roles/csp/batch` | PlatformAdmin | Create several. All names are checked first; if one is invalid, 400 is returned and no item is processed |
 | POST | `/api/roles/csp/check` | Write | Check target CSP roles by name: exists in DB / in CSP / not found / protected, plus trust policy verdict. No writes |
 | POST | `/api/roles/csp/list`, GET `/api/roles/csp/id/:roleId`, `/name/:roleName` | Read | Read |
 | PUT / DELETE | `/api/roles/csp/id/:roleId` | PlatformAdmin | Update / delete (see below) |
