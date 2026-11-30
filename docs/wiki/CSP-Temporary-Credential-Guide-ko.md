@@ -54,7 +54,7 @@ mc-web-console 화면이 없는 작업은 **❌ 화면 없음**, 화면은 있�
 | 4-2 | IdP Config 연결 테스트·활성화 | ❌ 화면 없음 | ✅ `POST /api/csp-idp-configs/id/{id}/test`, `/activate`, `/deactivate` |
 | 5-1 | 사용자용 CSP Role 등록 (AWS Role 자동 생성) | ✅ Operations > Manage > Workspaces > CSP Roles | `POST /api/roles/csp` |
 | 5-1 | CSP Role 삭제 | ✅ CSP Roles → Delete | `DELETE /api/roles/csp/id/{id}` (5-4) |
-| 5-2 | 권한 정책 정의·연결 (AWS에 반영) | ⚠️ CSP Roles 화면에 정책 추가·해제가 있으나 현재 요청 형식이 서버와 맞지 않아 400으로 실패 | ✅ `POST /api/csp-policies`, `/attach`, `/detach` |
+| 5-2 | 권한 정책 정의·연결 (AWS에 반영) | ⚠️ mc-web-console v0.7.5까지: 정책 추가는 400으로 실패하고, 해제(Unbind)는 성공 알림만 나오고 실제로는 해제되지 않음(5-2) | ✅ `POST /api/csp-policies`, `/attach`, `/detach` |
 | 5-3 | CSP Role에 IdP Config 연결, SAML 클라이언트 ID | ❌ 화면 없음 | ✅ `PUT /api/roles/csp/id/{id}` (`cspIdpConfigId`, `extendedConfig`) |
 | 6-1 | 역할 ↔ CSP Role 매핑 | ✅ Workspaces > Roles → CSP Role Mapping (존재 확인 배지, 없으면 AWS에 생성) | `POST /api/roles/csp-roles`, 또는 `POST/PUT /api/roles`의 `cspRoles` |
 | 6-2 | 사용자 워크스페이스 역할 할당 | ✅ Workspaces → 멤버 추가 | `POST /api/roles/assign/workspace-role` |
@@ -465,7 +465,12 @@ mc-web-console → **Operations > Manage > Workspaces > CSP Roles** → Add CSP 
 
 ### 5-2. 권한 정책 부여 (⚠️ 화면 실패 → API로, AWS에 반영)
 
-정책 **연결·해제와 정의 변경은 AWS에 반영됩니다.** mc-web-console CSP Roles 화면의 정책 추가·해제는 현재 요청 필드 이름(`roleId`/`policyId`)이 서버(`csp_role_id`/`csp_policy_id`)와 달라 400 `CSP Role ID is required`로 실패하므로 API를 씁니다.
+정책 **연결·해제와 정의 변경은 AWS에 반영됩니다.** 다만 **mc-web-console v0.7.5까지는** CSP Roles 화면에서 할 수 없으므로 API를 씁니다.
+
+- **추가:** 요청 필드 이름(`roleId`/`policyId`)이 서버(`csp_role_id`/`csp_policy_id`)와 달라 400 `CSP Role ID is required`로 실패합니다.
+- **해제(Unbind):** 요청을 보내지 않고 성공 알림만 띄웁니다. **정책은 AWS에 그대로 연결되어 있습니다.** 화면에서 해제한 적이 있으면 AWS에서 연결을 확인하고 detach API로 해제하세요.
+
+두 문제는 mc-web-console develop에서 고쳐졌지만([#330](https://github.com/MZC-CSC/mc-web-console/pull/330)), 2026-11-30 기준으로 아직 배포된 버전에는 없습니다. 쓰는 버전에 이 수정이 있으면 화면을 쓸 수 있습니다.
 
 정책 정의의 세 가지 타입:
 
@@ -816,7 +821,7 @@ GCP SAML은 Keycloak SAML 클라이언트 ID가 **WIF Provider 리소스 경로�
 
 | # | 제약 | 영향 | 우회 |
 |---|---|---|---|
-| 1 | mc-web-console CSP Roles 화면의 정책 추가·해제 요청 필드가 서버와 다름 | 화면에서 정책 연결 400 | 5-2 API |
+| 1 | mc-web-console **v0.7.5까지** CSP Roles 화면의 정책 추가는 요청 필드가 서버와 다르고, 해제(Unbind)는 요청을 보내지 않음. develop에서 고쳐졌지만([#330](https://github.com/MZC-CSC/mc-web-console/pull/330)) 2026-11-30 기준으로 배포된 버전에는 없음 | 추가는 400. 해제는 성공 알림이 나와도 **정책이 AWS에 그대로 남음** | 5-2 API |
 | 2 | mc-web-console에 IdP Config 등록, `cspIdpConfigId`·SAML 클라이언트 ID 입력, 진단·readiness·신뢰 정책 점검 화면 없음. CSP Accounts의 Credential Data 예시가 실제 입력값과 다름 | 화면만으로는 일부 작업 불가 | 개발자 도구에서 API |
 | 3 | mc-web-console CSP Accounts의 계정 Validate가 결과에 문제가 있어도 성공처럼 보일 수 있음 | 실패를 놓침 | 응답의 `valid`·`results[].trustPolicy`를 직접 확인(7-3) |
 | 5 | 정책 동기화(`POST /api/csp-policies/sync`)와 DB에 문서가 없는 정책의 문서 조회(`GET /api/csp-policies/id/{id}/document`)는 계정에 `role_arn`이 있는 활성 OIDC IdP Config가 정확히 1개 있어야 함(SAML·SECRET_KEY는 쓰지 않음) | 없거나 2개 이상이면 `400 invalid_request` | 오류 메시지의 안내대로 IdP Config를 정리(비활성화하기 전에 소속 CSP Role 확인) |

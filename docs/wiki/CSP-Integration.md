@@ -206,7 +206,7 @@ At runtime the CSP values (management role, provider ARN, audience) come only fr
 
 ## Caveats
 
-- The mc-web-console CSP Roles screen sends `roleId` / `policyId` for policy attach and detach, while the API expects `csp_role_id` / `csp_policy_id`, so attaching from that screen fails with 400. Use the API.
+- In mc-web-console **up to v0.7.5**, the CSP Roles screen cannot attach or detach policies. Attach sends `roleId` / `policyId` instead of `csp_role_id` / `csp_policy_id` and fails with 400. Unbind shows a success message without sending a request, so **the policy stays attached in AWS**; detach it with the API. Both are fixed in mc-web-console develop ([#330](https://github.com/MZC-CSC/mc-web-console/pull/330)), but no released version includes the fix as of 2026-11-30.
 - Policy sync, and reading a policy document from AWS (`GET /api/csp-policies/id/:policyId/document` for a policy without a stored document), need exactly one active OIDC IdP config with `role_arn` in the account. Otherwise they return 400 `invalid_request`. SAML and SECRET_KEY configs are not used. Stored documents are returned without calling AWS. Documents read from AWS are returned as policy JSON in the same format as stored documents (no `document` wrapper).
 - Only the first CSP role of a mapping is used.
 - If several groups grant different roles in the same workspace (and there is no direct assignment), the role with the lowest id is used ([src/repository/user_repository.go](https://github.com/m-cmp/mc-iam-manager/blob/main/src/repository/user_repository.go) `FindEffectiveUserRoleInWorkspace`).
