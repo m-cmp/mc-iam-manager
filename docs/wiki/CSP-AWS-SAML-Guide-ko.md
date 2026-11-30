@@ -300,7 +300,7 @@ mc-iam-manager가 관리용 Role로 AWS에 Role을 만들고, 신뢰 정책을 S
 ```
 
 - 저장되는 값: IDP Identifier = `<SAML_PROVIDER_ARN>`, IAM Identifier = `<TARGET_ROLE_ARN>`, origin = `created`.
-- `extendedConfig.saml_client_id`가 없으면 발급 시 `[설정 누락: DB] ... saml_client_id 미등록`으로 실패합니다. 나중에 넣을 때는 `PUT /api/roles/csp/id/<CSP_ROLE_ID>`.
+- `extendedConfig.saml_client_id`가 없으면 발급 시 400 `invalid_request`와 `[설정 누락: DB] ... saml_client_id 미등록`으로 실패합니다. 나중에 넣을 때는 `PUT /api/roles/csp/id/<CSP_ROLE_ID>`.
 - **AWS에서 직접 만든 Role을 등록**한 경우(origin `registered`)에는 신뢰 정책을 위 문장과 맞춰야 합니다. AWS 콘솔에서 고치거나, 7-2 재동기화를 `allowRegistered: true`로 실행합니다.
 
 ### 4-2. 권한 정책
@@ -345,8 +345,8 @@ var cred = await api('POST', '/api/workspaces/temporary-credentials',
 
 | 확인 | 내용 | 실패하면 |
 |---|---|---|
-| Check 1 | CSP Role에 `extendedConfig.saml_client_id`가 있는가 | 발급 중단, `saml_client_id 미등록` |
-| Check 2 | Keycloak에 그 SAML 클라이언트가 있는가 | 발급 중단 |
+| Check 1 | CSP Role에 `extendedConfig.saml_client_id`가 있는가 | 발급 중단(400 `invalid_request`), `saml_client_id 미등록` |
+| Check 2 | Keycloak에 클라이언트 ID가 정확히 같은(대소문자 구분) 클라이언트와 Role mapper가 있는가 | 발급 중단. 클라이언트나 mapper가 없으면 400 `invalid_request`, Keycloak 로그인·조회가 실패하거나 응답이 잘못되면 500 |
 | Check 3 | 발급에 쓸 SAML Provider가 AWS에 있는가 (관리용 자격증명으로 `GetSAMLProvider`) | **CSP Role의 IDP Identifier(실제 발급에 쓰는 ARN)가 AWS에 없으면 400 `invalid_request`로 중단**, STS는 호출하지 않습니다. IdP Config의 `saml_provider_arn`만 틀리거나 권한 부족(AccessDenied) 등으로 확인하지 못한 경우는 경고만 남기고 발급을 계속합니다. |
 
 CloudShell에서 확인([기본 절차 7-2](CSP-Temporary-Credential-Guide-ko)와 같은 방법):
