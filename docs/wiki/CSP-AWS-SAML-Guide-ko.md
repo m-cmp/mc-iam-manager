@@ -5,6 +5,8 @@
 
 ## 개요
 
+> **서비스 계정 방식(v0.7.4 부터):** OIDC IdP Config 없이 SAML 만 쓰거나, 플랫폼 관리자 비밀번호로 발급하지 않으려면 [10. 서비스 계정 방식](#10-서비스-계정-방식-saml-만-쓰는-계정)을 따릅니다. 아래 1~9절은 지금까지의 password grant 방식이며, IdP Config 에 `saml_client_id` 가 없는 설치는 그대로 이 방식입니다.
+
 SAML 방식에서 mc-iam-manager는 아래 순서로 자격증명을 발급합니다.
 
 1. Keycloak에 플랫폼 관리자 계정(`MC_IAM_MANAGER_PLATFORMADMIN_ID`·`PASSWORD`)으로 password grant 해서 사용자 토큰을 받습니다.
@@ -354,6 +356,7 @@ CloudShell에서 확인([기본 절차 7-2](CSP-Temporary-Credential-Guide-ko)�
 ```bash
 aws sts get-caller-identity --query Arn --output text
 # arn:aws:sts::<ACCOUNT_ID>:assumed-role/<TARGET_ROLE>/<플랫폼 관리자 계정 이름>
+# 서비스 계정 방식(10절)이면 마지막이 service-account-mciam-saml-issue 입니다
 ```
 
 ### 6-2. 단계별 진단 (❌ 화면 없음 → API로)
@@ -452,6 +455,76 @@ await api('DELETE', '/api/csp-idp-configs/id/<SAML_IDP_CONFIG_ID>');
 - CSP Role에 권한 정책이 붙어 있으면 mc-iam-manager가 먼저 해제한 뒤 Role을 지웁니다. AWS에서 직접 붙인 정책이 남아 있으면 AWS가 `DeleteConflict`로 거부하니 AWS 콘솔에서 먼저 떼어 냅니다.
 - AWS: IAM → Identity providers → `<SAML_PROVIDER>` → Delete (다른 IdP Config가 쓰지 않는지 먼저 확인)
 - Keycloak: Clients → `urn:amazon:webservices` → Delete. 클라이언트의 permission도 함께 지워지지만, 직접 만든 client policy(`realm-management` → Authorization → Policies)는 따로 지웁니다.
+
+## 10. 서비스 계정 방식 (SAML 만 쓰는 계정)
+
+IdP Config 에 새 값을 넣으면 관리 기능과 사용자 발급 모두 Keycloak 서비스 계정으로 동작합니다. 플랫폼 관리자 비밀번호를 쓰지 않고, OIDC IdP Config 가 없어도 됩니다.
+
+| 용도 | 교환 클라이언트(서비스 계정) | SAML 클라이언트 | IdP Config 키 |
+|---|---|---|---|
+| 관리(Role 생성·삭제, 정책 연결, 신뢰 정책, 정책 동기화·문서 조회) | `mciam-saml-mgmt` | `https://signin.aws.amazon.com/saml` | `management_saml_client_id` |
+| 사용자 임시자격증명 | `mciam-saml-issue` | `urn:amazon:webservices` | `saml_client_id` |
+
+- 두 키는 서로 대신하지 않고, 같은 클라이언트를 두 용도에 쓰면 저장할 때 거절됩니다.
+- 호출마다 토큰 → assertion 교환 → logout 순서입니다. assertion 은 캐시·로그·저장하지 않습니다.
+- 다른 CSP(GCP·Alibaba·Tencent)의 SAML 은 지금처럼 password grant 입니다.
+
+### 10-1. 설정 순서
+
+1. **AWS(관리자):** 2절처럼 SAML Provider 를 등록하고, 관리용 Role 을 만듭니다. 관리용 Role 은 그 Provider 만 신뢰하고(`SAML:aud` = `https://signin.aws.amazon.com/saml`), mc-iam-manager 가 관리할 Role·정책에 필요한 권한만 줍니다. 다른 Role 의 권한·신뢰 정책을 바꿀 수 있는 권한이나 `iam:PassRole` 은 주지 않습니다.
+2. **IdP Config:** SAML IdP Config 에 `role_arn`(관리용 Role), `saml_provider_arn`, `management_saml_client_id` 를 넣습니다.
+3. **Keycloak 설정 API(플랫폼 관리자):**
+
+   ```bash
+   curl -sk -X POST "$IAM/api/setup/keycloak-saml" -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"cspIdpConfigId": <ID>}' | jq '{result, items: [.items[] | {kind, name, purpose, result, differences, guidance}], managementPair, warnings}'
+   ```
+
+   - 교환 클라이언트 2개, SAML 클라이언트 2개, 교환 policy, 관리용 Role 쌍 중 **없는 것만** 만듭니다. 기존 설정은 바꾸지 않고 다른 점을 `needs_attention` 과 `differences` 로 알려 줍니다. 고친 뒤 다시 실행합니다.
+   - `adminEventDetails` 가 `on` 이면 Keycloak 관리 이벤트에 클라이언트 secret 이 남을 수 있습니다. 설정 API 는 이 설정을 바꾸지 않습니다.
+4. **확인:** `GET /api/csp-accounts/id/<ACCOUNT>/readiness` 의 ④ 연결 테스트가 이 SAML IdP Config 도 테스트합니다(플랫폼 관리자 조회만).
+5. **사용자 발급:** IdP Config 에 `saml_client_id`(예: `urn:amazon:webservices`)를 넣고 대상 CSP Role 을 만들거나 매핑합니다. 기존 설치는 10-4 순서를 따릅니다.
+
+### 10-2. 사용자용 Role 쌍
+
+- 대상 Role 마다 `RoleARN,ProviderARN` 쌍이 사용자용 SAML 클라이언트의 client role 로 있고, `mciam-saml-issue` 서비스 계정에 할당돼야 AWS 가 assume 을 허용합니다.
+- mc-iam-manager 가 매핑할 때 추가하고, CSP Role 의 ARN 이나 SAML 클라이언트가 바뀌면 바꾸고, CSP Role 을 지울 때 정리합니다. **매핑 해제로는 지우지 않습니다.** 삭제할 때는 발급 권한을 먼저 없애려고 AWS 작업 전에 정리하며, 그 뒤 삭제가 실패하면 응답의 `warnings` 로 알립니다.
+- 쌍이 없거나 실패 상태면 발급은 `400` 과 조치를 돌려줍니다. 교환이 실패해도 password grant 로 바꾸지 않습니다.
+- 다시 맞추기(플랫폼 관리자):
+
+  ```bash
+  # 계획만 (기본값)
+  curl -sk -X POST "$IAM/api/setup/keycloak-saml/role-pairs/sync" -H "Authorization: Bearer $TOKEN" | jq '.items[] | {cspRoleName, action, reason, result}'
+  # 실제로 맞추기
+  curl -sk -X POST "$IAM/api/setup/keycloak-saml/role-pairs/sync" -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' -d '{"dryRun": false}' | jq '.items[] | {cspRoleName, action, result, error}'
+  ```
+
+  `action` 은 `create`(매핑됐는데 기록 없음), `repair`(실패 기록, Keycloak 에 없음), `remove`(지운 Role·바뀐 ARN), `keep`(기존 방식으로 돌아간 Config), `skip`, `none` 입니다. mc-iam-manager 가 만들거나 할당한 쌍만 지우고, 관리자가 만든 쌍·하드코드 mapper·관리용 쌍은 남깁니다.
+
+### 10-3. 사용자용 교환 policy (경우 A·B)
+
+사용자용 SAML 클라이언트의 token-exchange permission 에는 이 permission 만 쓰는 client policy(logic POSITIVE) 1개가 있고, `mciam-saml-issue`(password grant 를 계속 쓸 때는 기존 OIDC 클라이언트도)를 허용해야 합니다. 다르면 설정 API 가 `guidance` 로 방법을 알려 주며, policy 는 바꾸지 않습니다.
+
+- **경우 A** — 그 policy 를 이 permission 만 씀: `realm-management` → Authorization → Policies 에서 그 policy 를 열어 Clients 에 `mciam-saml-issue` 를 추가합니다. API 로 바꾼다면 지금 값 **전체**를 보내야 합니다(일부만 보내면 설명이 지워짐).
+- **경우 B** — 다른 permission 도 그 policy 를 씀: 거기에 추가하면 다른 SAML 클라이언트로의 교환까지 열립니다. 새 client policy 를 만들고(새 이름), 사용자용 permission 의 Policies 를 새 policy 하나로 **한 번에** 바꿉니다. 새 policy 를 기존 policy 옆에 먼저 붙이면 기존 것을 뺄 때까지 새 교환이 거절됩니다(UNANIMOUS).
+- 바꾼 뒤 설정 API 를 다시 실행해 그 항목이 `unchanged` 인지 확인합니다.
+
+### 10-4. 기존 설치 전환
+
+1. 설정 API 를 실행하고 사용자용 교환 policy 가 `unchanged` 가 될 때까지 고칩니다(10-3).
+2. SAML IdP Config 에 `saml_client_id` 를 넣습니다. 저장하면 그 Config 에 매핑된 CSP Role 의 쌍을 만들고 응답 `samlPairs` 로 돌려줍니다. 실패한 항목은 원인을 고친 뒤 10-2 의 재동기화를 실행합니다.
+3. 발급하고 세션 이름을 확인합니다. 마지막이 `service-account-mciam-saml-issue` 여야 합니다.
+
+- 값을 저장한 뒤 쌍을 만들기까지(같은 요청 안), 또는 Keycloak 실패 뒤 재동기화까지는 그 Role 의 발급이 `400` 일 수 있습니다.
+- `saml_client_id` 를 지우면 password grant 로 돌아가고, 쌍은 남습니다.
+
+### 10-5. 바뀌는 것과 주의할 것
+
+- **세션 이름·NameID:** 발급 세션 이름이 플랫폼 관리자 이름에서 `service-account-mciam-saml-issue` 로, NameID 도 서비스 계정 값으로 바뀝니다. CloudTrail 조회·알림, `SAML:sub` 같은 신뢰 정책 조건을 확인합니다. 관리 작업의 세션 이름은 `service-account-mciam-saml-mgmt` 입니다.
+- **응답 필드 추가:** 매핑·CSP Role 수정·IdP Config 저장 응답에 `samlPair`/`samlPairs`·`warnings` 가 붙을 수 있습니다. CSP Role 삭제는 쌍 정리 경고가 있으면 `204` 대신 `200` 과 `warnings` 입니다.
+- **남은 관리용 쌍:** 설정 API 가 관리용 쌍을 등록하지 못했거나 이전 쌍이 남아 있다고 알리면, 관리용 SAML 클라이언트의 client role 과 `mciam-saml-mgmt` 서비스 계정의 role 을 확인하고 필요 없으면 직접 지웁니다.
+- **한계:** Role 쌍 변경의 순서는 mc-iam-manager 프로세스 하나 안에서만 보장합니다. 여러 인스턴스가 같은 Role 을 동시에 바꾸면 재동기화를 실행합니다. 서비스 계정 하나에 쌍은 100개, 쌍 하나는 255자까지입니다.
 
 ## 관련 문서
 
