@@ -524,6 +524,7 @@ IdP Config 에 새 값을 넣으면 관리 기능과 사용자 발급 모두 Key
 - **세션 이름·NameID:** 발급 세션 이름이 플랫폼 관리자 이름에서 `service-account-mciam-saml-issue` 로, NameID 도 서비스 계정 값으로 바뀝니다. CloudTrail 조회·알림, `SAML:sub` 같은 신뢰 정책 조건을 확인합니다. 관리 작업의 세션 이름은 `service-account-mciam-saml-mgmt` 입니다.
 - **응답 필드 추가:** 매핑·CSP Role 수정·IdP Config 저장 응답에 `samlPair`/`samlPairs`·`warnings` 가 붙을 수 있습니다. CSP Role 삭제는 쌍 정리 경고가 있으면 `204` 대신 `200` 과 `warnings` 입니다.
 - **남은 관리용 쌍:** 설정 API 가 관리용 쌍을 등록하지 못했거나 이전 쌍이 남아 있다고 알리면, 관리용 SAML 클라이언트의 client role 과 `mciam-saml-mgmt` 서비스 계정의 role 을 확인하고 필요 없으면 직접 지웁니다.
+- **Role 생성 직후:** AWS 에서 대상 Role 을 막 만든 직후에는 AWS IAM 반영이 끝날 때까지 몇 초 동안 발급이 `403` 일 수 있습니다. 잠시 뒤 다시 시도합니다.
 - **한계:** Role 쌍 변경의 순서는 mc-iam-manager 프로세스 하나 안에서만 보장합니다. 여러 인스턴스가 같은 Role 을 동시에 바꾸면 재동기화를 실행합니다. 서비스 계정 하나에 쌍은 100개, 쌍 하나는 255자까지입니다.
 
 ## 관련 문서
