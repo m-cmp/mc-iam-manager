@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -610,42 +611,48 @@ func (h *UserHandler) DeleteUser(c echo.Context) error {
 }
 
 // UpdateUserStatus godoc
-// @Summary Update user status
-// @Description Update user status (active/inactive)
+// @Summary Approve or reject a user pending approval
+// @Description Approve or reject a user who signed up and is waiting for approval.
+// @Description - `approved`: enable the user in Keycloak. A rejected user becomes ACTIVE again.
+// @Description - `disabled` (or `rejected`): reject the user. The user must be pending approval (status ACTIVE and disabled in Keycloak). The status becomes REJECTED and the user stays disabled in Keycloak. Rejecting a user that is already REJECTED succeeds without changes.
+// @Description Any other value returns 400. To deactivate or reactivate an approved user, use the deactivate and activate APIs.
 // @Tags users
 // @Accept json
 // @Produce json
-// @Param id path string true "User ID"
-// @Param status body model.UserStatusRequest true "User Status"
-// @Success 200 {object} model.User
-// @Failure 400 {object} map[string]string
-// @Failure 404 {object} map[string]string
+// @Param userId path string true "User DB ID"
+// @Param status body model.UserStatusRequest true "status: approved | disabled | rejected"
+// @Success 204
+// @Failure 400 {object} map[string]string "Invalid ID, invalid body, or unsupported status value"
+// @Failure 403 {object} map[string]string
+// @Failure 409 {object} map[string]string "Rejecting a user who is not pending approval"
 // @Failure 500 {object} map[string]string
 // @Security BearerAuth
 // @Router /api/users/id/{userId}/status [post]
 // @Id updateUserStatus
 func (h *UserHandler) UpdateUserStatus(c echo.Context) error {
-
 	// --- Role validation (Admin or platformAdmin) ---
 	requiredRoles := []string{"admin", "platformAdmin"}
 	if !checkRoleFromContext(c, requiredRoles) {
-		fmt.Printf("[INFO] ApproveUser: Permission denied. User does not have required roles: %v\n", requiredRoles)
+		fmt.Printf("[INFO] UpdateUserStatus: Permission denied. User does not have required roles: %v\n", requiredRoles)
 		return c.JSON(http.StatusForbidden, map[string]string{"error": "Forbidden: Administrator access required"})
 	}
-	fmt.Printf("[DEBUG] ApproveUser: Permission granted.\n")
-	// --- Role validation end ---
 	userIDInt, err := util.StringToUint(c.Param("userId"))
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid user ID format"})
 	}
-	// kcUserID := c.Param("id")
-	// if kcUserID == "" {
-	// 	return c.JSON(http.StatusBadRequest, map[string]string{"error": "User ID is required"})
-	// }
 
 	var updateUser model.UserStatusRequest
 	if err := c.Bind(&updateUser); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
+	}
+	// 승인과 거절만 받는다. web 승인 화면은 거절에 "disabled" 를 보낸다
+	reject := false
+	switch updateUser.Status {
+	case "approved":
+	case "disabled", "rejected":
+		reject = true
+	default:
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("unsupported status %q: allowed values are approved, disabled, rejected", updateUser.Status)})
 	}
 
 	user, err := h.userService.GetUserByID(c.Request().Context(), userIDInt)
@@ -653,40 +660,24 @@ func (h *UserHandler) UpdateUserStatus(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "User not found"})
 	}
 
-	if updateUser.Status == "approved" {
-
-		err := h.userService.ApproveUser(c.Request().Context(), user.KcId) // Assign error to a new variable 'err'
-		if err != nil {
-			fmt.Printf("[ERROR] ApproveUser: Error from userService.ApproveUser: %v\n", err)
-			// Handle specific errors from service if needed (e.g., user not found in Keycloak)
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to approve user: %v", err)})
+	if reject {
+		if err := h.userService.RejectUser(c.Request().Context(), user.ID); err != nil {
+			var conflict *service.UserStatusConflictError
+			if errors.As(err, &conflict) {
+				return c.JSON(http.StatusConflict, map[string]string{"error": conflict.Message})
+			}
+			fmt.Printf("[ERROR] UpdateUserStatus: Error from userService.RejectUser: %v\n", err)
+			return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to reject user"})
 		}
+		return c.NoContent(http.StatusNoContent)
 	}
 
-	// TODO : Add user activation and deactivation functionality
-	// if updateUser.Status == "active" {
-
-	// 	err := h.userService.ApproveUser(c.Request().Context(), user.KcId) // Assign error to a new variable 'err'
-	// 	if err != nil {
-	// 		fmt.Printf("[ERROR] ApproveUser: Error from userService.ApproveUser: %v\n", err)
-	// 		// Handle specific errors from service if needed (e.g., user not found in Keycloak)
-	// 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to approve user: %v", err)})
-	// 	}
-	// }
-
-	// if updateUser.Status == "inactive" {
-
-	// 	err := h.userService.ApproveUser(c.Request().Context(), user.KcId) // Assign error to a new variable 'err'
-	// 	if err != nil {
-	// 		fmt.Printf("[ERROR] ApproveUser: Error from userService.ApproveUser: %v\n", err)
-	// 		// Handle specific errors from service if needed (e.g., user not found in Keycloak)
-	// 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to approve user: %v", err)})
-	// 	}
-	// }
-
+	if err := h.userService.ApproveUser(c.Request().Context(), user.KcId); err != nil {
+		fmt.Printf("[ERROR] UpdateUserStatus: Error from userService.ApproveUser: %v\n", err)
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to approve user: %v", err)})
+	}
 	return c.NoContent(http.StatusNoContent)
 }
-
 
 // ListUserWorkspaceAndWorkspaceRoles godoc
 // @Summary List user workspace and roles
@@ -1064,12 +1055,14 @@ func (h *UserHandler) GetUserWorkspaceAndWorkspaceRolesByUserIDAndWorkspaceID(c 
 // DeactivateUser godoc
 // @Summary Deactivate user account
 // @Description Deactivate a user account (ACTIVE → INACTIVE). Keycloak login is disabled.
+// @Description Only approved users (status ACTIVE and enabled in Keycloak) can be deactivated. Users who are pending approval, rejected, withdrawn, or have requested withdrawal return 409.
 // @Tags users
 // @Param userId path string true "User DB ID"
 // @Success 204
-// @Failure 400 {object} map[string]string
+// @Failure 400 {object} map[string]string "Invalid ID, self-deactivation, or user already inactive"
 // @Failure 403 {object} map[string]string
 // @Failure 404 {object} map[string]string
+// @Failure 409 {object} map[string]string "User is not an approved active user"
 // @Failure 500 {object} map[string]string
 // @Security BearerAuth
 // @Router /api/users/id/{userId}/deactivate [put]
@@ -1091,6 +1084,10 @@ func (h *UserHandler) DeactivateUser(c echo.Context) error {
 		case "user is already inactive":
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		default:
+			var conflict *service.UserStatusConflictError
+			if errors.As(err, &conflict) {
+				return c.JSON(http.StatusConflict, map[string]string{"error": conflict.Message})
+			}
 			if strings.Contains(err.Error(), "not found") {
 				return c.JSON(http.StatusNotFound, map[string]string{"error": "User not found"})
 			}
@@ -1102,7 +1099,7 @@ func (h *UserHandler) DeactivateUser(c echo.Context) error {
 
 // ActivateUser godoc
 // @Summary Activate user account
-// @Description Reactivate a deactivated user account (INACTIVE → ACTIVE).
+// @Description Reactivate a deactivated user account (INACTIVE → ACTIVE). Users in any other status return 400.
 // @Tags users
 // @Param userId path string true "User DB ID"
 // @Success 204
