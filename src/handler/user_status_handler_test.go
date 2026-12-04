@@ -119,6 +119,25 @@ func TestUpdateUserStatus_RejectAndValues(t *testing.T) {
 	assert.Equal(t, model.UserStatusActive, e.status(pending))
 	assert.True(t, e.kc.enabled["kc-p1"])
 
+	// 승인: 이미 승인된 사용자는 204, 비활성·탈퇴·탈퇴 신청 사용자는 409 이고 Keycloak 도 그대로
+	rec = e.call(e.h.UpdateUserStatus, approved, `{"status":"approved"}`, "admin")
+	assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	for _, c := range []struct {
+		kc      string
+		st      model.UserStatus
+		enabled bool
+	}{
+		{"kc-ap-in", model.UserStatusInactive, false},
+		{"kc-ap-wd", model.UserStatusWithdrawn, false},
+		{"kc-ap-wr", model.UserStatusWithdrawalRequested, true},
+	} {
+		id := e.user(c.kc, c.st, c.enabled)
+		rec := e.call(e.h.UpdateUserStatus, id, `{"status":"approved"}`, "admin")
+		assert.Equal(t, http.StatusConflict, rec.Code, c.kc+" "+rec.Body.String())
+		assert.Equal(t, c.st, e.status(id), c.kc)
+		assert.Equal(t, c.enabled, e.kc.enabled[c.kc], c.kc)
+	}
+
 	// 권한: admin·platformAdmin 외 403
 	p2 := e.user("kc-p2", model.UserStatusActive, false)
 	rec = e.call(e.h.UpdateUserStatus, p2, `{"status":"disabled"}`, "viewer")

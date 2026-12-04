@@ -251,3 +251,41 @@ func TestListUsers_IncludesDBStatus(t *testing.T) {
 		"kc-l-inactive": model.UserStatusInactive,
 	}, got)
 }
+
+// 승인은 승인 대기·거절 사용자만. 비활성·탈퇴·탈퇴 신청 사용자는 Keycloak 을 바꾸지 않고 거부한다
+func TestApproveUser_OnlyPendingOrRejected(t *testing.T) {
+	ctx := context.Background()
+	svc, kc, mk, status := newStatusTestService(t)
+
+	for _, c := range []struct {
+		kc      string
+		st      model.UserStatus
+		enabled bool
+	}{
+		{"kc-ap-inactive", model.UserStatusInactive, false},
+		{"kc-ap-withdrawn", model.UserStatusWithdrawn, false},
+		{"kc-ap-wr", model.UserStatusWithdrawalRequested, true},
+	} {
+		u := mk(c.kc, c.st, c.enabled)
+		err := svc.ApproveUser(ctx, c.kc)
+		assert.True(t, isConflict(err), "%s: %v", c.st, err)
+		assert.Equal(t, c.st, status(u.ID))
+		assert.Equal(t, c.enabled, kc.enabled[c.kc])
+		assert.NotContains(t, kc.calls, "enable:"+c.kc)
+	}
+
+	// 이미 승인된 사용자: 성공, Keycloak 호출 없음
+	a := mk("kc-ap-approved", model.UserStatusActive, true)
+	require.NoError(t, svc.ApproveUser(ctx, a.KcId))
+	assert.Equal(t, model.UserStatusActive, status(a.ID))
+	assert.NotContains(t, kc.calls, "enable:"+a.KcId)
+
+	// 승인 대기인데 Keycloak 조회 실패: 오류(409 아님), 바뀌지 않음
+	p := mk("kc-ap-kcfail", model.UserStatusActive, false)
+	kc.getErr = errors.New("kc down")
+	err := svc.ApproveUser(ctx, p.KcId)
+	require.Error(t, err)
+	assert.False(t, isConflict(err))
+	assert.False(t, kc.enabled[p.KcId])
+	assert.NotContains(t, kc.calls, "enable:"+p.KcId)
+}

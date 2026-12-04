@@ -515,19 +515,39 @@ func (s *UserService) DeleteUser(ctx context.Context, id uint) error {
 }
 
 // ApproveUser enables a user in Keycloak and ensures they exist in the local DB.
-// 거절(REJECTED)했던 사용자를 승인하면 DB 상태를 ACTIVE 로 되돌린다.
+// 승인 대기(DB ACTIVE, Keycloak 비활성)와 거절(REJECTED) 사용자만 승인한다. 거절했던 사용자는 DB 상태를 ACTIVE 로 되돌린다.
+// 이미 승인된 사용자는 바꾸지 않고 성공으로 본다. 비활성·탈퇴·탈퇴 신청 사용자는 거부한다(재활성화는 activate 로만).
+// DB 에 아직 없는 사용자는 지금처럼 Keycloak 에서 활성화한 뒤 DB 에 만든다.
 func (s *UserService) ApproveUser(ctx context.Context, kcUserID string) error {
-	err := s.keycloak().EnableUser(ctx, kcUserID)
+	dbUser, err := s.userRepo.FindByKcID(kcUserID)
 	if err != nil {
+		return err
+	}
+	if dbUser != nil {
+		switch dbUser.Status {
+		case model.UserStatusRejected:
+		case model.UserStatusActive:
+			enabled, err := s.keycloakEnabled(ctx, kcUserID)
+			if err != nil {
+				return err
+			}
+			if enabled {
+				return nil
+			}
+		default:
+			return userStatusConflict("only users pending approval or rejected can be approved (status: %s)", dbUser.Status)
+		}
+	}
+	if err := s.keycloak().EnableUser(ctx, kcUserID); err != nil {
 		return fmt.Errorf("failed to enable user in keycloak: %w", err)
 	}
-	dbUser, err := s.SyncUser(ctx, kcUserID)
+	synced, err := s.SyncUser(ctx, kcUserID)
 	if err != nil {
 		fmt.Printf("Warning: User %s enabled in Keycloak, but failed to sync/create in local DB: %v\n", kcUserID, err)
 		return nil
 	}
-	if dbUser != nil && dbUser.Status == model.UserStatusRejected {
-		if err := s.userRepo.UpdateStatus(dbUser.ID, model.UserStatusActive); err != nil {
+	if synced != nil && synced.Status == model.UserStatusRejected {
+		if err := s.userRepo.UpdateStatus(synced.ID, model.UserStatusActive); err != nil {
 			return fmt.Errorf("failed to update user status in db: %w", err)
 		}
 	}

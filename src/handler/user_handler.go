@@ -613,7 +613,7 @@ func (h *UserHandler) DeleteUser(c echo.Context) error {
 // UpdateUserStatus godoc
 // @Summary Approve or reject a user pending approval
 // @Description Approve or reject a user who signed up and is waiting for approval.
-// @Description - `approved`: enable the user in Keycloak. A rejected user becomes ACTIVE again.
+// @Description - `approved`: enable the user in Keycloak. Only users pending approval or REJECTED can be approved; a rejected user becomes ACTIVE again. Approving a user who is already approved succeeds without changes. INACTIVE, WITHDRAWAL_REQUESTED and WITHDRAWN users return 409 (use the activate API to reactivate an INACTIVE user).
 // @Description - `disabled` (or `rejected`): reject the user. The user must be pending approval (status ACTIVE and disabled in Keycloak). The status becomes REJECTED and the user stays disabled in Keycloak. Rejecting a user that is already REJECTED succeeds without changes.
 // @Description Any other value returns 400. To deactivate or reactivate an approved user, use the deactivate and activate APIs.
 // @Tags users
@@ -624,7 +624,7 @@ func (h *UserHandler) DeleteUser(c echo.Context) error {
 // @Success 204
 // @Failure 400 {object} map[string]string "Invalid ID, invalid body, or unsupported status value"
 // @Failure 403 {object} map[string]string
-// @Failure 409 {object} map[string]string "Rejecting a user who is not pending approval"
+// @Failure 409 {object} map[string]string "The user's current status does not allow approval or rejection"
 // @Failure 500 {object} map[string]string
 // @Security BearerAuth
 // @Router /api/users/id/{userId}/status [post]
@@ -673,6 +673,10 @@ func (h *UserHandler) UpdateUserStatus(c echo.Context) error {
 	}
 
 	if err := h.userService.ApproveUser(c.Request().Context(), user.KcId); err != nil {
+		var conflict *service.UserStatusConflictError
+		if errors.As(err, &conflict) {
+			return c.JSON(http.StatusConflict, map[string]string{"error": conflict.Message})
+		}
 		fmt.Printf("[ERROR] UpdateUserStatus: Error from userService.ApproveUser: %v\n", err)
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to approve user: %v", err)})
 	}

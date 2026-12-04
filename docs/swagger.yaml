@@ -10114,7 +10114,7 @@ paths:
       - application/json
       description: |-
         Approve or reject a user who signed up and is waiting for approval.
-        - `approved`: enable the user in Keycloak. A rejected user becomes ACTIVE again.
+        - `approved`: enable the user in Keycloak. Only users pending approval or REJECTED can be approved; a rejected user becomes ACTIVE again. Approving a user who is already approved succeeds without changes. INACTIVE, WITHDRAWAL_REQUESTED and WITHDRAWN users return 409 (use the activate API to reactivate an INACTIVE user).
         - `disabled` (or `rejected`): reject the user. The user must be pending approval (status ACTIVE and disabled in Keycloak). The status becomes REJECTED and the user stays disabled in Keycloak. Rejecting a user that is already REJECTED succeeds without changes.
         Any other value returns 400. To deactivate or reactivate an approved user, use the deactivate and activate APIs.
       operationId: updateUserStatus
@@ -10148,7 +10148,7 @@ paths:
               type: string
             type: object
         "409":
-          description: Rejecting a user who is not pending approval
+          description: The user's current status does not allow approval or rejection
           schema:
             additionalProperties:
               type: string
