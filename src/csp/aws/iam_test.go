@@ -15,20 +15,13 @@ import (
 
 // skipIfNotAWSIntegration 실제 AWS STS/IAM 연동이 필요한 테스트는 명시적 opt-in이 없으면 건너뜀.
 // (INTEGRATION_TEST 게이트(csp_credential_integration_test.go)와 동일한 취지의 관례를 따르되,
-//  DB뿐 아니라 실제 AWS 자격증명/토큰이 필요하다는 점을 명확히 하기 위해 별도 env var 사용)
+//
+//	DB뿐 아니라 실제 AWS 자격증명/토큰이 필요하다는 점을 명확히 하기 위해 별도 env var 사용)
 func skipIfNotAWSIntegration(t *testing.T) {
 	t.Helper()
 	if os.Getenv("AWS_INTEGRATION_TEST") != "1" {
 		t.Skip("AWS_INTEGRATION_TEST=1 이 설정되지 않아 실제 AWS STS/IAM 연동 테스트를 건너뜁니다")
 	}
-}
-
-// envOrDefault 환경 변수 읽기 (없으면 기본값)
-func envOrDefault(key, defaultVal string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return defaultVal
 }
 
 // WorkspaceRole 테스트용 워크스페이스 역할 모델
@@ -85,21 +78,24 @@ func setupTestDB(t *testing.T) *gorm.DB {
 //
 //	AWS_INTEGRATION_TEST=1 go test ./csp/aws/... -run TestAWSIAMClient -v
 //
-// 유효한 자격증명으로 실행하려면 AWS_TEST_ROLE_ARN 환경변수로 RoleARN을 오버라이드한다
-// (WebIdentityToken은 아래 하드코딩된 만료 샘플 그대로 — 실제 실행 시 이 상수를 직접 교체할 것.
-// 반드시 STS 인증 실패로 끝난다 — 게이트가 실제 경로를 타는지 확인하는 용도로는 충분하다):
+// 아래 환경변수가 모두 필요하다. 하나라도 없으면 건너뛴다 (코드에 기본값을 두지 않는다):
 //
-//	AWS_TEST_ROLE_ARN : AssumeRoleWithWebIdentity 대상 역할 ARN
+//	AWS_TEST_ROLE_ARN           : AssumeRoleWithWebIdentity 대상 역할 ARN
+//	AWS_TEST_WEB_IDENTITY_TOKEN : 그 역할이 신뢰하는 IdP 가 발급한 유효한 토큰
 func TestAWSIAMClient(t *testing.T) {
 	skipIfNotAWSIntegration(t)
 
-	roleARN := envOrDefault("AWS_TEST_ROLE_ARN", "arn:aws:iam::050864702683:role/mciam_viewer")
+	roleARN := os.Getenv("AWS_TEST_ROLE_ARN")
+	token := os.Getenv("AWS_TEST_WEB_IDENTITY_TOKEN")
+	if roleARN == "" || token == "" {
+		t.Skip("AWS_TEST_ROLE_ARN, AWS_TEST_WEB_IDENTITY_TOKEN 이 설정되지 않아 건너뜁니다")
+	}
 
 	config := &csp.IAMClientConfig{
 		Region:           "ap-northeast-2",
 		RoleARN:          roleARN,
-		WebIdentityToken: "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJmRmtqcWltT1FhSEs0ZlQ2YWVlV3VZUi1KOFk3TjdEWmV2ZFJQZjRNNmNJIn0.eyJleHAiOjE3NDczOTU4OTAsImlhdCI6MTc0NzM1OTg5NSwianRpIjoiNjI0OGY0NzYtZDU4MC00MGFjLWEyZDgtMTE5MzNjZGNiZmMwIiwiaXNzIjoiaHR0cHM6Ly9tY2lhbS5vbmVjbG91ZGNvbi5jb20vcmVhbG1zL21jaWFtLWRlbXAzIiwiYXVkIjoib2lkYy1zZXJ2aWNlQWNjb3VudENsaWVudCIsInN1YiI6ImEzNDQ1Y2VjLTBjZjQtNGFkNi1hNjk0LTUyMDdjYmMxMWIzOSIsInR5cCI6IkJlYXJlciIsImF6cCI6Im1jaWFtQ2xpZW50Iiwic2Vzc2lvbl9zdGF0ZSI6ImQzNDE1Y2U3LTA0MjItNGQ1ZS1iNTlhLWVhMDIzNmI5Njk4ZCIsImFjciI6IjEiLCJhbGxvd2VkLW9yaWdpbnMiOlsiLyoiXSwicmVhbG1fYWNjZXNzIjp7InJvbGVzIjpbIm9mZmxpbmVfYWNjZXNzIiwidW1hX2F1dGhvcml6YXRpb24iLCJkZWZhdWx0LXJvbGVzLW1jaWFtLWRlbXAzIiwicGxhdGZvcm1BZG1pbiJdfSwicmVzb3VyY2VfYWNjZXNzIjp7Im1jaWFtLW9pZGMtY2xpZW50LWRlbXAzIjp7InJvbGVzIjpbIm9pZGMtYXNzdW1lLXJvbGUiXX0sImFjY291bnQiOnsicm9sZXMiOlsibWFuYWdlLWFjY291bnQiLCJtYW5hZ2UtYWNjb3VudC1saW5rcyIsInZpZXctcHJvZmlsZSJdfX0sImF1dGhvcml6YXRpb24iOnsicGVybWlzc2lvbnMiOlt7InJzaWQiOiIwMTVmZTBhNC0xZjA0LTQzY2UtYWE4Yy00N2NiMjg5ZWVhNjMiLCJyc25hbWUiOiJEZWZhdWx0IFJlc291cmNlIn1dfSwic2NvcGUiOiJwcm9maWxlIGVtYWlsIiwic2lkIjoiZDM0MTVjZTctMDQyMi00ZDVlLWI1OWEtZWEwMjM2Yjk2OThkIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJsZWUgbWFuIiwicHJlZmVycmVkX3VzZXJuYW1lIjoibGVlbWFuIiwiZ2l2ZW5fbmFtZSI6ImxlZSIsImZhbWlseV9uYW1lIjoibWFuIiwiZW1haWwiOiJsZWVtYW5AdGVzdC5jb20ifQ.WZPH_0VvUhJNm7S5E21BFnK0kfH30Wevheoy9IvZtmUR-vWA4-8Jv7Ilu_o9BINJm47GNodK71R-PxC3MfTwjFJ7apT-m5r2AKtrzvIUE7HFuzaykcrqQ2kmBnUHqguFcSoo0GlZ7vfqO9fYMv5Gyn62bKk25ITleItahTFaY198M0p0je_xwLbm0wf7Wj7WfvqHVIyNgIZetksoe00ikNXCHeLjU1lLTPO-zT-QvT46CV0ETnPO9tIRiPSe2utP96GQ1Tav2YIW9zXE-hGb2pGWDCA5AK-ohABoOMedwm9ajReDDclGKE0SUAePs2GP1eAcke8IJ3NcGHTPyhClww",
-		WorkspaceTicket:  "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJmRmtqcWltT1FhSEs0ZlQ2YWVlV3VZUi1KOFk3TjdEWmV2ZFJQZjRNNmNJIn0.eyJleHAiOjE3NDczOTU4OTAsImlhdCI6MTc0NzM1OTg5NSwianRpIjoiNjI0OGY0NzYtZDU4MC00MGFjLWEyZDgtMTE5MzNjZGNiZmMwIiwiaXNzIjoiaHR0cHM6Ly9tY2lhbS5vbmVjbG91ZGNvbi5jb20vcmVhbG1zL21jaWFtLWRlbXAzIiwiYXVkIjoib2lkYy1zZXJ2aWNlQWNjb3VudENsaWVudCIsInN1YiI6ImEzNDQ1Y2VjLTBjZjQtNGFkNi1hNjk0LTUyMDdjYmMxMWIzOSIsInR5cCI6IkJlYXJlciIsImF6cCI6Im1jaWFtQ2xpZW50Iiwic2Vzc2lvbl9zdGF0ZSI6ImQzNDE1Y2U3LTA0MjItNGQ1ZS1iNTlhLWVhMDIzNmI5Njk4ZCIsImFjciI6IjEiLCJhbGxvd2VkLW9yaWdpbnMiOlsiLyoiXSwicmVhbG1fYWNjZXNzIjp7InJvbGVzIjpbIm9mZmxpbmVfYWNjZXNzIiwidW1hX2F1dGhvcml6YXRpb24iLCJkZWZhdWx0LXJvbGVzLW1jaWFtLWRlbXAzIiwicGxhdGZvcm1BZG1pbiJdfSwicmVzb3VyY2VfYWNjZXNzIjp7Im1jaWFtLW9pZGMtY2xpZW50LWRlbXAzIjp7InJvbGVzIjpbIm9pZGMtYXNzdW1lLXJvbGUiXX0sImFjY291bnQiOnsicm9sZXMiOlsibWFuYWdlLWFjY291bnQiLCJtYW5hZ2UtYWNjb3VudC1saW5rcyIsInZpZXctcHJvZmlsZSJdfX0sImF1dGhvcml6YXRpb24iOnsicGVybWlzc2lvbnMiOlt7InJzaWQiOiIwMTVmZTBhNC0xZjA0LTQzY2UtYWE4Yy00N2NiMjg5ZWVhNjMiLCJyc25hbWUiOiJEZWZhdWx0IFJlc291cmNlIn1dfSwic2NvcGUiOiJwcm9maWxlIGVtYWlsIiwic2lkIjoiZDM0MTVjZTctMDQyMi00ZDVlLWI1OWEtZWEwMjM2Yjk2OThkIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJsZWUgbWFuIiwicHJlZmVycmVkX3VzZXJuYW1lIjoibGVlbWFuIiwiZ2l2ZW5fbmFtZSI6ImxlZSIsImZhbWlseV9uYW1lIjoibWFuIiwiZW1haWwiOiJsZWVtYW5AdGVzdC5jb20ifQ.WZPH_0VvUhJNm7S5E21BFnK0kfH30Wevheoy9IvZtmUR-vWA4-8Jv7Ilu_o9BINJm47GNodK71R-PxC3MfTwjFJ7apT-m5r2AKtrzvIUE7HFuzaykcrqQ2kmBnUHqguFcSoo0GlZ7vfqO9fYMv5Gyn62bKk25ITleItahTFaY198M0p0je_xwLbm0wf7Wj7WfvqHVIyNgIZetksoe00ikNXCHeLjU1lLTPO-zT-QvT46CV0ETnPO9tIRiPSe2utP96GQ1Tav2YIW9zXE-hGb2pGWDCA5AK-ohABoOMedwm9ajReDDclGKE0SUAePs2GP1eAcke8IJ3NcGHTPyhClww",
+		WebIdentityToken: token,
+		WorkspaceTicket:  "dummy-ticket",
 		Timeout:          300 * time.Second,
 	}
 

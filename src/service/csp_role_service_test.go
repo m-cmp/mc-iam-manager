@@ -24,8 +24,8 @@ func TestCreateCspRole_GCP_PersistsIdentifiers(t *testing.T) {
 		CspRoleName:   "mcmp-admin",
 		CspType:       "gcp",
 		AuthMethod:    constants.AuthMethodOIDC,
-		IdpIdentifier: "//iam.googleapis.com/projects/295058475885/locations/global/workloadIdentityPools/mcmp-oidc/providers/mcmp",
-		IamIdentifier: "mcmp-admin@csta-349809.iam.gserviceaccount.com",
+		IdpIdentifier: "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/mcmp-oidc/providers/mcmp",
+		IamIdentifier: "mcmp-admin@example-project.iam.gserviceaccount.com",
 	}
 
 	role, err := svc.CreateCspRole(req)

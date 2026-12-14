@@ -517,7 +517,7 @@ func TestGetTemporaryCredentials_Tencent_OIDC_ProviderIdExtractedFromArn(t *test
 		"secret_id":  "my-secret-id",
 		"secret_key": "my-secret-key",
 	}
-	tencentIdpArn := "qcs::cam::uin/200043476729:oidc-provider/mcmp-dev-keycloak-oidc"
+	tencentIdpArn := "qcs::cam::uin/100000000001:oidc-provider/mcmp-dev-keycloak-oidc"
 	mockTencent := &mockTencentCredService{oidcResult: tencentOidcCred}
 	svc := newCredServiceWithMocks(credServiceDeps{
 		aws:      &mockAwsCredService{},
