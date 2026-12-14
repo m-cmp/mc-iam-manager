@@ -44,7 +44,7 @@ type CspRole struct {
 	CspIdpConfig   *CspIdpConfig          `gorm:"foreignKey:CspIdpConfigID" json:"csp_idp_config,omitempty"`
 	ExtendedConfig map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"extended_config,omitempty"`
 
-	// 출처 (IAM-BUG-057): created = IAM 이 CSP 에 만든 Role, registered = CSP 에 이미 있던 Role 을 등록.
+	// 출처: created = IAM 이 CSP 에 만든 Role, registered = CSP 에 이미 있던 Role 을 등록.
 	// 빈 값(이전 레코드)은 registered 와 같이 다룬다. 삭제 시 created 만 CSP Role 까지 지운다.
 	Origin string `gorm:"column:origin;size:20" json:"origin"`
 

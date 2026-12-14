@@ -1069,7 +1069,7 @@ serviceActions:
         migrateKeycloakGroupIdentifiers:
             method: post
             resourcePath: /api/setup/migrate-kc-group-identifiers
-            description: 각 조직의 Keycloak 그룹 식별자를 레거시 조직명 기준에서 유일성이 보장되는 organization_code 기준으로 이관합니다(IAM-BUG-029). 멱등성 보장 — 여러 번 호출해도 안전합니다.
+            description: 각 조직의 Keycloak 그룹 식별자를 레거시 조직명 기준에서 유일성이 보장되는 organization_code 기준으로 이관합니다. 멱등성 보장 — 여러 번 호출해도 안전합니다.
         moveOrganization:
             method: put
             resourcePath: /api/organizations/id/{organizationId}/move
@@ -1182,6 +1182,10 @@ serviceActions:
             method: post
             resourcePath: /api/csp-policies/sync
             description: Synchronize policies from the CSP cloud
+        setupKeycloakSaml:
+            method: post
+            resourcePath: /api/setup/keycloak-saml
+            description: Creates only the missing Keycloak exchange clients, SAML clients and token-exchange policies for AWS SAML, registers the management role pair of an IdP config, and reports differences and policy guidance without changing existing settings.
         syncCspIdpConfigTrustPolicy:
             method: post
             resourcePath: /api/csp-idp-configs/id/{configId}/trust-policy/sync
@@ -1198,6 +1202,10 @@ serviceActions:
             method: post
             resourcePath: /api/setup/sync-projects
             description: mc-infra-manager의 네임스페이스 목록을 조회하여 로컬 DB에 없는 프로젝트를 추가합니다.
+        syncSamlRolePairs:
+            method: post
+            resourcePath: /api/setup/keycloak-saml/role-pairs/sync
+            description: For AWS SAML CSP roles whose IdP config has saml_client_id, computes from the role mappings which user role pairs must exist in Keycloak and fixes them. dryRun is true by default.
         testCallGetAllNs:
             method: get
             resourcePath: /api/mcmp-apis/test/mc-infra-manager/getallns

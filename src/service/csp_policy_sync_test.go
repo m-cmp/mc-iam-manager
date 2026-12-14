@@ -77,12 +77,12 @@ func TestSyncPolicies_ConfigSelection(t *testing.T) {
 		{"비활성 OIDC 는 제외", []syncCfg{inactive, oidc("oidc")}, "oidc", nil},
 		{"role_arn 없는 OIDC 는 제외", []syncCfg{{name: "oidc-noarn", method: model.AuthMethodOIDC}, oidc("oidc")}, "oidc", nil},
 		{"다른 계정의 OIDC 는 제외", []syncCfg{other, oidc("oidc")}, "oidc", nil},
-		{"Config 없음 → 400", nil, "", []string{"found 0", "add or activate one"}},
-		{"SAML 만 있음 → 400", []syncCfg{saml}, "", []string{"found 0", "SAML and SECRET_KEY configs are not used"}},
-		{"SECRET_KEY 만 있음 → 400", []syncCfg{{name: "key", method: model.AuthMethodSecretKey, roleArn: role}}, "", []string{"found 0"}},
-		{"비활성 OIDC 만 있음 → 400", []syncCfg{inactive}, "", []string{"found 0"}},
-		{"다른 계정에만 OIDC 가 있음 → 400", []syncCfg{other}, "", []string{"found 0"}},
-		{"OIDC 2개 → 400", []syncCfg{oidc("oidc-a"), oidc("oidc-b")}, "", []string{"found 2", "(oidc-a)", "(oidc-b)", "keep only one"}},
+		{"Config 없음 → 400", nil, "", []string{"0 active aws OIDC", "0 active aws SAML", "add or activate one"}},
+		{"SAML 만 있음 → 400", []syncCfg{saml}, "", []string{"0 active aws OIDC", "0 active aws SAML", configKeyManagementSamlClient}},
+		{"SECRET_KEY 만 있음 → 400", []syncCfg{{name: "key", method: model.AuthMethodSecretKey, roleArn: role}}, "", []string{"0 active aws OIDC"}},
+		{"비활성 OIDC 만 있음 → 400", []syncCfg{inactive}, "", []string{"0 active aws OIDC"}},
+		{"다른 계정에만 OIDC 가 있음 → 400", []syncCfg{other}, "", []string{"0 active aws OIDC"}},
+		{"OIDC 2개 → 400", []syncCfg{oidc("oidc-a"), oidc("oidc-b")}, "", []string{"2 active aws OIDC", "(oidc-a)", "(oidc-b)", "keep only one"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

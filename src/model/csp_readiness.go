@@ -50,7 +50,9 @@ type CspRoleReadiness struct {
 	Detail         string          `json:"detail,omitempty"`
 	MappingCount   int             `json:"mappingCount"`  // ⑥ 매핑된 플랫폼 역할 수
 	MappingStatus  ReadinessStatus `json:"mappingStatus"` // ⑥
-	IssueStatus    ReadinessStatus `json:"issueStatus"`   // ⑦
+	// MappingWarning 매핑의 인증 방식이 소속 IdP Config 와 다르면 안내 (판정 상태는 바꾸지 않는다)
+	MappingWarning string          `json:"mappingWarning,omitempty"`
+	IssueStatus    ReadinessStatus `json:"issueStatus"` // ⑦
 	IssueDetail    string          `json:"issueDetail,omitempty"`
 	// TrustPolicy ⑦ 참고 정보: AWS 신뢰 정책 판정 (checkIssue·PlatformAdmin 일 때 AWS Role 만). ⑦ 판정은 실제 assume 결과로만 정한다
 	TrustPolicy *CspRoleTrustReadiness `json:"trustPolicy,omitempty"`

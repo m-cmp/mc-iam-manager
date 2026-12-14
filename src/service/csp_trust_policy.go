@@ -279,15 +279,29 @@ func (s *CspRoleService) trustConfigFor(role *model.CspRole, roleCfg *model.CspI
 	return nil, ""
 }
 
-func (s *CspRoleService) roleIdpConfig(role *model.CspRole) *model.CspIdpConfig {
+// roleIdpConfig 소속 Config (없으면 nil). 조회 오류를 "없음"으로 보면 다른 Config 를 고를 수 있으므로 오류로 돌려준다
+func (s *CspRoleService) roleIdpConfig(role *model.CspRole) (*model.CspIdpConfig, error) {
 	if role.CspIdpConfigID == nil {
-		return nil
+		return nil, nil
 	}
 	cfg, err := s.cspIdpConfigRepo.GetByID(*role.CspIdpConfigID)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("failed to get IdP config %d: %w", *role.CspIdpConfigID, err)
 	}
-	return cfg
+	return cfg, nil
+}
+
+// roleManagementConfig 대상 Role 의 관리용 Config 를 고를 기준. 소속 Config 가 없으면 Role 의 계정(모르면 기대값을 만든 Config 의 계정)에서 자동 선택한다
+func (s *CspRoleService) roleManagementConfig(role *model.CspRole, roleCfg, expected *model.CspIdpConfig) (*model.CspIdpConfig, error) {
+	switch {
+	case roleCfg != nil:
+		return roleCfg, nil
+	case role.CspAccountID != nil:
+		return accountManagementConfig(s.cspIdpConfigRepo, *role.CspAccountID)
+	case expected != nil:
+		return accountManagementConfig(s.cspIdpConfigRepo, expected.CspAccountID)
+	}
+	return nil, cspRoleRequestErrorf("CSP role %s has no IdP config and no CSP account; set cspIdpConfigId with PUT /api/roles/csp/id/%d", role.Name, role.ID)
 }
 
 // trustExpectationsFor methods 가 비면 Master 매핑에서 정한다
@@ -310,15 +324,22 @@ func (s *CspRoleService) trustExpectationsFor(role *model.CspRole, roleCfg *mode
 // VerifyTargetTrustPolicy AWS 의 실제 신뢰 정책을 기대값과 비교한다. DB·AWS 에 쓰지 않는다.
 // methods 를 주면 그 인증 방식만 본다(진단 API). 비면 Master 매핑의 방식 전부.
 func (s *CspRoleService) VerifyTargetTrustPolicy(ctx context.Context, role *model.CspRole, methods ...string) *model.TrustPolicyCheck {
-	roleCfg := s.roleIdpConfig(role)
+	roleCfg, cfgErr := s.roleIdpConfig(role)
 	exps, warnings := s.trustExpectationsFor(role, roleCfg, methods)
 	name := awsRoleName(role)
 	fail := func(status, msg string) *model.TrustPolicyCheck {
 		return &model.TrustPolicyCheck{Status: status, RoleName: name, Statements: []model.TrustStatementCheck{}, Extra: []string{}, Warnings: warnings, Message: msg}
 	}
-	clientCfg := roleCfg
-	if clientCfg == nil && len(exps) > 0 {
-		clientCfg = exps[0].cfg
+	if cfgErr != nil {
+		return fail(model.TrustPolicyError, cfgErr.Error())
+	}
+	var expected *model.CspIdpConfig
+	if len(exps) > 0 {
+		expected = exps[0].cfg
+	}
+	clientCfg, err := s.roleManagementConfig(role, roleCfg, expected)
+	if err != nil {
+		return fail(model.TrustPolicyError, err.Error())
 	}
 	api, err := s.awsRoleClientFor(clientCfg)
 	if err != nil {
@@ -357,19 +378,22 @@ func (e *ProviderNotFoundError) Is(target error) bool { return target == ErrCspP
 // VerifyTargetProvider 인증 방식의 provider 가 AWS 에 있는지 관리용 자격증명으로 확인한다 (진단 API).
 // OIDC 는 audience 가 provider 의 client ID 목록에 있는지도 본다. 저장된 idp_identifier 가 Config 와 다르면 경고를 붙인다.
 func (s *CspRoleService) VerifyTargetProvider(ctx context.Context, role *model.CspRole, method string) (string, error) {
-	roleCfg := s.roleIdpConfig(role)
+	roleCfg, err := s.roleIdpConfig(role)
+	if err != nil {
+		return "", err
+	}
 	cfg, warn := s.trustConfigFor(role, roleCfg, method)
 	e := newTrustExpectation(method, cfg)
 	if e.err != "" {
 		return "", fmt.Errorf("%s", e.err)
 	}
-	clientCfg := roleCfg
-	if clientCfg == nil {
-		clientCfg = cfg
+	clientCfg, err := s.roleManagementConfig(role, roleCfg, cfg)
+	if err != nil {
+		return "", fmt.Errorf("management credential: %w", err)
 	}
 	api, err := s.awsRoleClientFor(clientCfg)
 	if err != nil {
-		return "", fmt.Errorf("management credential: %v", err)
+		return "", fmt.Errorf("management credential: %w", err)
 	}
 	var detail string
 	if method == string(constants.AuthMethodSAML) {

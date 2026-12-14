@@ -36,7 +36,7 @@ func appliedByIam(m *model.CspRolePolicyMapping) bool {
 }
 
 // DeleteCspRole CspRole 을 지운다. 다 지우면 (nil, nil), 정책 해제가 실패해 멈추면 (result, nil), 거절이면 (nil, PolicyBindingError).
-func (s *CspPolicyService) DeleteCspRole(roleID uint) (*model.CspRoleDeleteResult, error) {
+func (s *CspPolicyService) DeleteCspRole(roleID uint) (result *model.CspRoleDeleteResult, err error) {
 	role, err := s.cspRoleRepo.GetRoleByID(roleID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -58,6 +58,15 @@ func (s *CspPolicyService) DeleteCspRole(roleID uint) (*model.CspRoleDeleteResul
 	if err != nil {
 		return nil, bindingErr(http.StatusInternalServerError, "db_error", "%v", err)
 	}
+	// 사용자용 Role 쌍(IAM-TECH-058)은 AWS 쪽 사전 확인을 통과한 뒤, 지우기 직전에 정리한다 (발급 권한을 먼저 없앤다).
+	// 그 뒤 삭제가 실패하면 CspRole·매핑은 남고 쌍만 없으므로 응답과 warnings 로 알린다
+	pairsRemoved := 0
+	var pairWarnings []string
+	removePairs := func() {
+		pairsRemoved, pairWarnings = s.samlPairRemover().RemoveRolePairs(roleID)
+	}
+	defer func() { reportSamlPairRemoval(roleID, pairsRemoved, pairWarnings, &result, &err) }()
+
 	created := role.Origin == model.CspRoleOriginCreated
 	// 해제할 연결: IAM 이 반영한 것(applied·detach_failed). IAM 이 만든 Role 은 상태가 빈 이전 연결도 해제를 시도한다(Role 을 지울 것이므로)
 	var toDetach []*model.CspRolePolicyMapping
@@ -69,6 +78,7 @@ func (s *CspPolicyService) DeleteCspRole(roleID uint) (*model.CspRoleDeleteResul
 	if !created && len(toDetach) == 0 {
 		// 이미 있던 Role 이고 IAM 이 붙인 정책이 없다: AWS 를 부르지 않고 등록만 해제한다 (Config 불필요)
 		log.Printf("[INFO] CSP role %s (origin=%q): unregistering only, AWS role is kept", role.Name, role.Origin)
+		removePairs()
 		return nil, s.deleteCspRoleRows(roleID)
 	}
 
@@ -110,6 +120,7 @@ func (s *CspPolicyService) DeleteCspRole(roleID uint) (*model.CspRoleDeleteResul
 		}
 	}
 
+	removePairs()
 	if !roleGone {
 		if result := s.detachForDelete(ctx, role, cfg, toDetach, policies); result != nil {
 			return result, nil
@@ -319,4 +330,33 @@ func (s *CspPolicyService) deleteCspRoleRows(roleID uint) error {
 		return bindingErr(http.StatusInternalServerError, "db_error", "%v", err)
 	}
 	return nil
+}
+
+// reportSamlPairRemoval CspRole 삭제 응답에 사용자용 Role 쌍 정리 결과를 넣는다.
+// 쌍을 지운 뒤 삭제가 실패하면 그 Role 로는 SAML 발급이 실패한다는 것과 되돌리는 방법을 알린다.
+func reportSamlPairRemoval(roleID uint, removed int, warnings []string, result **model.CspRoleDeleteResult, err *error) {
+	failedAfterRemoval := removed > 0 && (*err != nil || *result != nil)
+	if failedAfterRemoval {
+		warnings = append(warnings, fmt.Sprintf("the SAML role pair of CSP role %d was removed from Keycloak before the deletion failed, so issuing SAML credentials with this role fails until it is deleted again or %s restores the pair",
+			roleID, samlPairSyncAdvice))
+	}
+	if len(warnings) == 0 {
+		return
+	}
+	if *err != nil {
+		if be, ok := AsPolicyBindingError(*err); ok {
+			if be.Details == nil {
+				be.Details = map[string]interface{}{}
+			}
+			be.Details["warnings"] = warnings
+			if failedAfterRemoval {
+				be.Msg += "; the SAML role pair of this CSP role was already removed (see warnings)"
+			}
+		}
+		return
+	}
+	if *result == nil {
+		*result = &model.CspRoleDeleteResult{Result: "deleted", CspRoleID: roleID, BindingResults: []*model.PolicyBindingResult{}}
+	}
+	(*result).Warnings = append((*result).Warnings, warnings...)
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/m-cmp/mc-iam-manager/constants"
 	"github.com/m-cmp/mc-iam-manager/model"
+	"gorm.io/gorm"
 )
 
 // CSP 정책 정의(생성·수정·삭제)의 AWS 반영 (IAM-TECH-052, 계획 4b)
@@ -294,7 +296,7 @@ func (s *CspPolicyService) updateCustomPolicyDocument(policy *model.CspPolicy, d
 		return err
 	}
 	ctx := context.TODO()
-	api, err := s.accountPolicyClient(ctx, policy.CspAccountID)
+	api, err := s.policyManagementClient(ctx, policy, true)
 	if err != nil {
 		return err
 	}
@@ -453,34 +455,53 @@ func mustJSON(doc map[string]interface{}) string {
 	return string(b)
 }
 
-// accountPolicyClient 정책 계정의 활성 OIDC IdP Config(role_arn 있음)로 관리용 자격증명을 받는다 (1개가 아니면 400).
-// 고객 관리형 정책의 생성·문서 수정·삭제와 정책 sync 가 함께 쓴다
+// accountPolicyClient 관련 Role 이 없는 작업(동기화, custom 정책 생성·삭제)의 관리용 자격증명. 계정 단위로 자동 선택한다
 func (s *CspPolicyService) accountPolicyClient(ctx context.Context, accountID uint) (awsPolicyAPI, error) {
-	configs, err := s.cspIdpConfigRepo.GetActiveByAccountID(accountID)
+	cfg, err := accountManagementConfig(s.cspIdpConfigRepo, accountID)
+	return s.selectedPolicyClient(ctx, cfg, err)
+}
+
+// policyManagementClient 정책이 연결된 Role 들의 소속 Config 로 정한 관리용 자격증명 (문서 조회·수정).
+// change 이면 관련 Role 의 Config 가 하나라도 비활성일 때 400 이다
+func (s *CspPolicyService) policyManagementClient(ctx context.Context, policy *model.CspPolicy, change bool) (awsPolicyAPI, error) {
+	roles, err := s.rolesUsingPolicy(policy.ID)
 	if err != nil {
-		return nil, bindingErr(http.StatusInternalServerError, "db_error", "failed to list IdP configs: %v", err)
+		return nil, bindingErr(http.StatusInternalServerError, "db_error", "failed to get the CSP roles of policy %d: %v", policy.ID, err)
 	}
-	var candidates []*model.CspIdpConfig
-	for _, cfg := range configs {
-		if cfg.AuthMethod == model.AuthMethodOIDC && cfg.Config != nil && cfg.Config["role_arn"] != "" {
-			candidates = append(candidates, cfg)
-		}
+	cfg, err := managementConfigForRoles(s.cspIdpConfigRepo, policy.CspAccountID, roles, change)
+	return s.selectedPolicyClient(ctx, cfg, err)
+}
+
+func (s *CspPolicyService) selectedPolicyClient(ctx context.Context, cfg *model.CspIdpConfig, selectErr error) (awsPolicyAPI, error) {
+	if selectErr != nil {
+		return nil, managementSelectionErr(selectErr)
 	}
-	switch {
-	case len(candidates) == 0:
-		return nil, bindingErr(http.StatusBadRequest, "invalid_request",
-			"CSP account %d needs exactly one active OIDC IdP config with role_arn (found 0); add or activate one, or set its role_arn (SAML and SECRET_KEY configs are not used)", accountID)
-	case len(candidates) > 1:
-		found := make([]string, 0, len(candidates))
-		for _, cfg := range candidates {
-			found = append(found, fmt.Sprintf("%d (%s)", cfg.ID, cfg.Name))
-		}
-		return nil, bindingErr(http.StatusBadRequest, "invalid_request",
-			"CSP account %d needs exactly one active OIDC IdP config with role_arn (found %d: %s); keep only one of them active", accountID, len(candidates), strings.Join(found, ", "))
-	}
-	api, err := s.awsPolicyClientFor(ctx, candidates[0])
+	api, err := s.awsPolicyClientFor(ctx, cfg)
 	if err != nil {
 		return nil, bindingErr(http.StatusBadGateway, "csp_error", "%v", err)
 	}
 	return api, nil
+}
+
+// rolesUsingPolicy 정책이 AWS 에 연결돼 있을 수 있는 Role. AWS 에 없는 failed 연결만 뺀다 (ARN 변경 제한과 같은 기준).
+// 연결은 있는데 Role 행이 없으면 Config 없는 Role 로 본다. 조회 오류는 "없음"으로 보지 않는다
+func (s *CspPolicyService) rolesUsingPolicy(policyID uint) ([]*model.CspRole, error) {
+	mappings, err := s.cspPolicyRepo.ListMappingsByPolicyID(policyID)
+	if err != nil {
+		return nil, err
+	}
+	var roles []*model.CspRole
+	for _, m := range mappings {
+		if m.AwsStatus == model.PolicyAwsStatusFailed {
+			continue
+		}
+		role, err := s.cspRoleRepo.GetRoleByID(m.CspRoleID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			role = &model.CspRole{ID: m.CspRoleID}
+		} else if err != nil {
+			return nil, err
+		}
+		roles = append(roles, role)
+	}
+	return roles, nil
 }

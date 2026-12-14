@@ -84,6 +84,7 @@ func main() {
 		&model.UserWorkspaceRole{},
 		&model.CspAccount{},
 		&model.CspIdpConfig{},
+		&model.CspSamlRolePair{},
 		&model.CspRole{},
 		&model.CspPolicy{},
 		&model.CspRolePolicyMapping{},
@@ -136,6 +137,7 @@ func main() {
 	// CSP 관리 핸들러 초기화
 	cspAccountHandler := handler.NewCspAccountHandler(db)
 	cspIdpConfigHandler := handler.NewCspIdpConfigHandler(db)
+	keycloakSamlSetupHandler := handler.NewKeycloakSamlSetupHandler(db)
 	cspPolicyHandler := handler.NewCspPolicyHandler(db)
 	cspIAMHandler := handler.NewCspIAMHandler(db)
 	cspTargetRoleHandler := handler.NewCspTargetRoleHandler(db)
@@ -232,6 +234,8 @@ func main() {
 		setup.GET("/backup-role-permissions", adminHandler.BackupRolePermissions, middleware.PlatformAdminMiddleware)
 		setup.POST("/restore-role-permissions", adminHandler.RestoreRolePermissions, middleware.PlatformAdminMiddleware)
 		setup.POST("/initial-organizations", organizationHandler.SetupInitialOrganizations, middleware.PlatformAdminMiddleware)
+		setup.POST("/keycloak-saml", keycloakSamlSetupHandler.SetupKeycloakSaml, middleware.PlatformAdminMiddleware)
+		setup.POST("/keycloak-saml/role-pairs/sync", keycloakSamlSetupHandler.SyncSamlRolePairs, middleware.PlatformAdminMiddleware)
 		setup.POST("/migrate-kc-group-identifiers", organizationHandler.MigrateKeycloakGroupIdentifiers, middleware.PlatformAdminMiddleware)
 	}
 

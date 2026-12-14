@@ -37,6 +37,7 @@ func NewCspCredentialHandler(db *gorm.DB) *CspCredentialHandler {
 // @Summary Get temporary credentials
 // @Description Get temporary credentials for CSP
 // @Description AWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.
+// @Description AWS and Alibaba SAML: 400 invalid_request when `saml_client_id` is not set on the CSP role, or when Keycloak confirms that the SAML client (exact clientId match) or its Role mapper does not exist. Keycloak login, lookup or response errors return 500.
 // @Description region: the request `region` is used first, otherwise `account_info.region` of the CSP account the target CSP role belongs to. The response carries the used `region` and `regionSource` (request|account|default|none).
 // @Description When neither is set, the CSP default region (Seoul) is used with regionSource `default` and a `warnings` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource `none`). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.
 // @Tags csp-credentials
@@ -108,6 +109,11 @@ func (h *CspCredentialHandler) GetTemporaryCredentials(c echo.Context) error {
 		}
 		// 발급 사전 확인에서 provider 가 AWS 에 없다고 확인됨 — 설정 오류 (IAM-TECH-045 M2)
 		if errors.Is(err, service.ErrCspProviderNotFound) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error(), "errorCode": "invalid_request"})
+		}
+		// SAML 발급에 필요한 설정이 없음 (saml_client_id, Keycloak SAML 클라이언트·Role mapper) — 설정 오류 (IAM-BUG-064).
+		// Keycloak 로그인·조회 실패처럼 확인하지 못한 경우는 여기에 해당하지 않고 500 이다
+		if errors.Is(err, service.ErrSAMLConfigMissing) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error(), "errorCode": "invalid_request"})
 		}
 		// Handle STS specific errors (e.g., access denied by AWS)

@@ -141,6 +141,14 @@ func upsertTrustStatements(doc map[string]interface{}, exps []trustExpectation) 
 	return changes
 }
 
+// trustManagementErr 관리용 Config 를 정할 수 없으면 400, 자격증명 발급 실패 등은 502
+func trustManagementErr(err error) error {
+	if IsCspRoleRequestError(err) {
+		return trustSyncErr(http.StatusBadRequest, "invalid_request", "management credential: %v", err)
+	}
+	return trustSyncErr(http.StatusBadGateway, "csp_error", "management credential: %v", err)
+}
+
 // syncTrustWith 기대값(exps)으로 한 Role 을 재동기화한다. 가드(관리용·aws·Config)는 호출자가 이미 확인했다
 func (s *CspRoleService) syncTrustWith(ctx context.Context, role *model.CspRole, clientCfg *model.CspIdpConfig, exps []trustExpectation,
 	dryRun, allowRegistered bool, warnings []string) (*model.TrustPolicySyncResult, error) {
@@ -156,7 +164,7 @@ func (s *CspRoleService) syncTrustWith(ctx context.Context, role *model.CspRole,
 	}
 	api, err := s.awsRoleClientFor(clientCfg)
 	if err != nil {
-		return nil, trustSyncErr(http.StatusBadGateway, "csp_error", "management credential: %v", err)
+		return nil, trustManagementErr(err)
 	}
 	got, err := api.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
 	switch {
@@ -230,7 +238,10 @@ func (s *CspRoleService) SyncTargetRoleTrustPolicy(ctx context.Context, roleID u
 	if err := s.guardTrustTarget(role); err != nil {
 		return nil, err
 	}
-	roleCfg := s.roleIdpConfig(role)
+	roleCfg, err := s.roleIdpConfig(role)
+	if err != nil {
+		return nil, trustSyncErr(http.StatusInternalServerError, "db_error", "%v", err)
+	}
 	// 새 권한 반영 규칙: 소속 Config 가 비활성이면 대체하지 않는다 (SAML·없음은 대체)
 	if roleCfg != nil && !roleCfg.IsActive {
 		return nil, trustSyncErr(http.StatusBadRequest, "invalid_request",
@@ -238,9 +249,13 @@ func (s *CspRoleService) SyncTargetRoleTrustPolicy(ctx context.Context, roleID u
 			roleCfg.ID, roleCfg.Name, role.Name, role.ID)
 	}
 	exps, warnings := s.trustExpectationsFor(role, roleCfg, nil)
-	clientCfg := roleCfg
-	if clientCfg == nil && len(exps) > 0 {
-		clientCfg = exps[0].cfg
+	var expected *model.CspIdpConfig
+	if len(exps) > 0 {
+		expected = exps[0].cfg
+	}
+	clientCfg, err := s.roleManagementConfig(role, roleCfg, expected)
+	if err != nil {
+		return nil, trustManagementErr(err)
 	}
 	return s.syncTrustWith(ctx, role, clientCfg, exps, req.IsDryRun(), req != nil && req.AllowRegistered, warnings)
 }
@@ -332,27 +347,47 @@ func (s *CspRoleService) verifyWith(ctx context.Context, role *model.CspRole, cl
 	return out
 }
 
-// GetAwsRoleView GET /api/csp/iam/roles/:roleName — 계정의 관리용 자격증명으로 AWS Role 과 신뢰 정책 원문을 조회한다 (IAM-BUG-046)
-func (s *CspRoleService) GetAwsRoleView(ctx context.Context, accountID uint, roleName string) (*model.AwsRoleView, error) {
-	configs, err := s.cspIdpConfigRepo.GetActiveByAccountID(accountID)
-	if err != nil {
-		return nil, trustSyncErr(http.StatusInternalServerError, "db_error", "failed to list IdP configs: %v", err)
+// registeredAwsRoles 이 계정에 등록된 같은 이름의 aws Role (다른 계정의 Role 은 뺀다). AWS 이름은 저장된 ARN 에서 얻는다.
+// 계정이 비어 있는 이전 Role 은 소속 Config 가 이 계정일 때만 넣는다
+func (s *CspRoleService) registeredAwsRoles(accountID uint, roleName string) ([]*model.CspRole, error) {
+	var all, matched []*model.CspRole
+	if err := s.db.Where("csp_type = ? AND (csp_account_id = ? OR csp_account_id IS NULL)", "aws", accountID).Order("id").Find(&all).Error; err != nil {
+		return nil, err
 	}
-	var mgmt *model.CspIdpConfig
-	for _, c := range configs {
-		if usableManagementConfig(c) {
-			if mgmt != nil {
-				return nil, trustSyncErr(http.StatusBadRequest, "invalid_request", "CSP account %d has more than one active aws OIDC IdP config", accountID)
-			}
-			mgmt = c
+	for _, role := range all {
+		if awsRoleName(role) != roleName {
+			continue
 		}
+		if role.CspAccountID == nil {
+			cfg, err := s.roleIdpConfig(role)
+			if err != nil {
+				return nil, err
+			}
+			if cfg == nil || cfg.CspAccountID != accountID {
+				continue
+			}
+		}
+		matched = append(matched, role)
 	}
-	if mgmt == nil {
-		return nil, trustSyncErr(http.StatusBadRequest, "invalid_request", "CSP account %d has no active aws OIDC IdP config with role_arn", accountID)
+	return matched, nil
+}
+
+// GetAwsRoleView GET /api/csp/iam/roles/:roleName — 등록된 Role 의 소속 Config(정할 수 없으면 계정 단위 자동 선택)의 관리용 자격증명으로 AWS Role 과 신뢰 정책 원문을 조회한다 (IAM-BUG-046)
+func (s *CspRoleService) GetAwsRoleView(ctx context.Context, accountID uint, roleName string) (*model.AwsRoleView, error) {
+	roles, err := s.registeredAwsRoles(accountID, roleName)
+	if err != nil {
+		return nil, trustSyncErr(http.StatusInternalServerError, "db_error", "failed to find the registered CSP role: %v", err)
+	}
+	mgmt, err := managementConfigForRoles(s.cspIdpConfigRepo, accountID, roles, false)
+	if err != nil {
+		if IsCspRoleRequestError(err) {
+			return nil, trustSyncErr(http.StatusBadRequest, "invalid_request", "%v", err)
+		}
+		return nil, trustSyncErr(http.StatusInternalServerError, "db_error", "%v", err)
 	}
 	api, err := s.awsRoleClientFor(mgmt)
 	if err != nil {
-		return nil, trustSyncErr(http.StatusBadGateway, "csp_error", "management credential: %v", err)
+		return nil, trustManagementErr(err)
 	}
 	got, err := api.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(roleName)})
 	switch {

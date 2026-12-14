@@ -99,12 +99,18 @@ To recover manually:
 
    Confirm mc-iam-manager and mc-infra-manager are both healthy.
 
-3. Re-run the post-init container (idempotent — safe to repeat):
+3. Re-run the post-init container. Step 1 is skipped if the platform
+   admin already exists. On a system already in use, a re-run resets
+   Keycloak redirect URIs (Step 7) and moves all projects to the first
+   workspace (Step 8):
        docker rm mc-iam-manager-post-initial 2>/dev/null
        docker compose up -d mc-iam-manager-post-initial
        docker logs -f mc-iam-manager-post-initial
 
-   Each of the 8 setup steps should finish with ✓.
+   Each of the 8 setup steps should finish with ✓
+   (Step 1 shows "already initialized (skipped)" on a re-run).
+   If Step 2 fails with HTTP 401, check the platform admin ID and
+   password: .env changes do not update an existing user's password.
 
 4. Verify health:
        curl -s http://localhost:${MC_IAM_MANAGER_PORT}/readyz | jq .

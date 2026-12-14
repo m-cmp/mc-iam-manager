@@ -2,13 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/m-cmp/mc-iam-manager/model"
@@ -26,6 +26,20 @@ type CspPolicyService struct {
 	cspIdpConfigService *CspIdpConfigService
 	// awsPolicyClient 테스트에서 AWS IAM 호출을 바꿔 끼울 때만 쓴다 (nil 이면 소속 Config 로 assume 한 실제 클라이언트)
 	awsPolicyClient func(cfg *model.CspIdpConfig) (awsPolicyAPI, error)
+	// samlPairs CspRole 삭제 때 사용자용 Role 쌍을 정리한다 (nil 이면 SamlPairService)
+	samlPairs samlPairRemover
+}
+
+// samlPairRemover CspRole 의 사용자용 Role 쌍 정리 (IAM-TECH-058)
+type samlPairRemover interface {
+	RemoveRolePairs(roleID uint) (removed int, warnings []string)
+}
+
+func (s *CspPolicyService) samlPairRemover() samlPairRemover {
+	if s.samlPairs == nil {
+		s.samlPairs = NewSamlPairService(s.db)
+	}
+	return s.samlPairs
 }
 
 // NewCspPolicyService 새 CspPolicyService 인스턴스 생성
@@ -95,7 +109,7 @@ func (s *CspPolicyService) SyncPoliciesFromCloud(ctx context.Context, req *model
 
 // syncAwsPolicies AWS에서 정책 동기화
 func (s *CspPolicyService) syncAwsPolicies(ctx context.Context, account *model.CspAccount, scope string) ([]*model.CspPolicy, error) {
-	// 계정의 관리용 자격증명: 다른 정책 API 와 같은 규칙(활성 OIDC Config 1개)과 Config 별 캐시를 쓴다 (IAM-BUG-061)
+	// 계정의 관리용 자격증명: custom 정책 생성·삭제와 같은 계정 단위 자동 선택과 Config 별 캐시를 쓴다 (IAM-BUG-061)
 	iamClient, err := s.accountPolicyClient(ctx, account.ID)
 	if err != nil {
 		return nil, err
@@ -199,9 +213,13 @@ func (s *CspPolicyService) GetPolicyDocument(ctx context.Context, policyID uint)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get CSP account: %w", err)
 		}
+		if account == nil {
+			// 정책 생성·sync 와 같은 응답
+			return nil, bindingErr(http.StatusBadRequest, "invalid_request", "CSP account not found with ID: %d", policy.CspAccountID)
+		}
 
 		if account.CspType == "aws" {
-			return s.getAwsPolicyDocument(ctx, account, policy.PolicyArn)
+			return s.getAwsPolicyDocument(ctx, policy)
 		}
 	}
 
@@ -209,39 +227,13 @@ func (s *CspPolicyService) GetPolicyDocument(ctx context.Context, policyID uint)
 }
 
 // getAwsPolicyDocument AWS에서 정책 문서 조회
-func (s *CspPolicyService) getAwsPolicyDocument(ctx context.Context, account *model.CspAccount, policyArn string) (map[string]interface{}, error) {
-	// IDP 설정을 통해 임시 자격 증명 획득
-	idpConfigs, err := s.cspIdpConfigService.GetActiveIdpConfigsByAccountID(account.ID)
+func (s *CspPolicyService) getAwsPolicyDocument(ctx context.Context, policy *model.CspPolicy) (map[string]interface{}, error) {
+	// 정책이 연결된 Role 의 소속 Config 로 정하고, 정할 수 없으면 계정 단위로 자동 선택한다
+	policyArn := policy.PolicyArn
+	iamClient, err := s.policyManagementClient(ctx, policy, false)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get IDP configs: %w", err)
+		return nil, err
 	}
-	if len(idpConfigs) == 0 {
-		return nil, bindingErr(http.StatusBadRequest, "invalid_request", "no active IDP config found for account")
-	}
-
-	idpConfig := idpConfigs[0]
-	tempCred, err := s.cspIdpConfigService.AssumeRoleWithIdpConfig(ctx, idpConfig.ID,
-		idpConfig.Config["role_arn"],
-		"mciam-policy-get",
-		900)
-	if err != nil {
-		return nil, bindingErr(http.StatusBadGateway, "csp_error", "failed to assume role: %v", err)
-	}
-
-	// AWS IAM 클라이언트 생성
-	cfg, err := config.LoadDefaultConfig(ctx,
-		config.WithRegion(tempCred.Region),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
-			tempCred.AccessKeyId,
-			tempCred.SecretAccessKey,
-			tempCred.SessionToken,
-		)),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load AWS config: %w", err)
-	}
-
-	iamClient := iam.NewFromConfig(cfg)
 
 	// 정책 정보 조회
 	getPolicyInput := &iam.GetPolicyInput{
@@ -265,16 +257,31 @@ func (s *CspPolicyService) getAwsPolicyDocument(ctx context.Context, account *mo
 		return nil, bindingErr(http.StatusBadGateway, "csp_error", "failed to get policy version: %v", err)
 	}
 
-	// URL 디코딩 및 JSON 파싱
-	if versionResult.PolicyVersion.Document != nil {
-		// AWS는 URL 인코딩된 JSON을 반환
-		// 여기서는 간단히 string으로 반환 (실제로는 파싱 필요)
-		return map[string]interface{}{
-			"document": *versionResult.PolicyVersion.Document,
-		}, nil
+	if versionResult.PolicyVersion.Document == nil {
+		return nil, bindingErr(http.StatusNotFound, "not_found", "policy document not found")
 	}
+	doc, err := decodeAwsPolicyDocument(*versionResult.PolicyVersion.Document)
+	if err != nil {
+		return nil, bindingErr(http.StatusBadGateway, "csp_error", "failed to read the document of policy %s: %v", policyArn, err)
+	}
+	return doc, nil
+}
 
-	return nil, bindingErr(http.StatusNotFound, "not_found", "policy document not found")
+// decodeAwsPolicyDocument AWS 가 돌려준 퍼센트 인코딩(RFC 3986) JSON 을 DB 문서와 같은 형식으로 바꾼다.
+// QueryUnescape 는 '+' 를 공백으로 바꾸므로 쓰지 않는다. struct 로 옮기지 않아 모든 필드와 문자열·배열 형태가 그대로 남는다
+func decodeAwsPolicyDocument(raw string) (map[string]interface{}, error) {
+	decoded, err := url.PathUnescape(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode: %w", err)
+	}
+	var doc map[string]interface{}
+	if err := json.Unmarshal([]byte(decoded), &doc); err != nil {
+		return nil, fmt.Errorf("failed to parse JSON: %w", err)
+	}
+	if doc == nil { // JSON null
+		return nil, fmt.Errorf("document is not a JSON object")
+	}
+	return doc, nil
 }
 
 // GetManagedPoliciesByAccountID 특정 계정의 관리형 정책 목록 조회

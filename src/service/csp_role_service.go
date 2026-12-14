@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strings"
 	"text/template"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -47,9 +46,13 @@ func (s *CspRoleService) ListCspRolesFromDB() ([]*model.CspRole, error) {
 // CSP role(클라우드 IAM 역할) + Keycloak client 설정을 추상적으로 처리합니다.
 // CSP별 구현은 private 메서드로 디스패치합니다.
 func (s *CspRoleService) CreateCspRole(req *model.CreateCspRoleRequest) (*model.CspRole, error) {
-	// 1. prefix 정규화
-	if !strings.HasPrefix(req.CspRoleName, constants.CspRoleNamePrefix) {
-		req.CspRoleName = constants.CspRoleNamePrefix + req.CspRoleName
+	// 1. 이름 정규화·검사 (cspRoles 경로와 같은 규칙). 어긋나면 아무것도 호출하거나 쓰지 않는다
+	if err := normalizeCreateCspRoleName(req); err != nil {
+		return nil, err
+	}
+	// 사용자용 saml_client_id 가 관리용 SAML 클라이언트이면 거절한다 (IAM-TECH-058, 쓰기 전)
+	if err := s.guardUserSamlClient(req.ExtendedConfig); err != nil {
+		return nil, err
 	}
 
 	// 관리용 Role(IdP Config role_arn)은 CspRole 로 등록하지 않는다 (409)
@@ -81,6 +84,13 @@ func (s *CspRoleService) CreateCspRole(req *model.CreateCspRoleRequest) (*model.
 		return nil, err
 	}
 
+	// 매핑된 aws Role 을 다시 등록하면서 다른 인증 방식의 Config 로 바꾸지 않는다 (AWS·DB 에 쓰기 전)
+	if req.CspType == "aws" {
+		if err := s.guardMappedAuthMethod(existing, idpConfig); err != nil {
+			return nil, err
+		}
+	}
+
 	// 4. CSP별 역할 생성 디스패치
 	var cspRole *model.CspRole
 	switch req.CspType {
@@ -110,8 +120,12 @@ func (s *CspRoleService) CreateCspRole(req *model.CreateCspRoleRequest) (*model.
 		return nil, err
 	}
 
-	// 5. Keycloak 클라이언트 확인
-	if kcErr := s.ensureKeycloakClientForCspRole(req, cspRole); kcErr != nil {
+	// 5. Keycloak 클라이언트 확인 (aws 는 소속 Config 값도 보므로 Config 를 붙인 사본으로 확인한다)
+	checkRole := *cspRole
+	if checkRole.CspIdpConfig == nil {
+		checkRole.CspIdpConfig = idpConfig
+	}
+	if kcErr := s.ensureKeycloakClientForCspRole(req, &checkRole); kcErr != nil {
 		log.Printf("Warning: Keycloak client check failed for CSP role %s: %v", cspRole.Name, kcErr)
 	}
 
@@ -173,10 +187,18 @@ func (s *CspRoleService) ensureKeycloakClientForCspRole(req *model.CreateCspRole
 	// AuthMethod에 따라 SAML/OIDC 클라이언트 확인
 	switch req.AuthMethod {
 	case constants.AuthMethodSAML:
-		// SAML 클라이언트 ID 는 CspRole 의 extendedConfig.saml_client_id 에서만 읽는다 (env 대체 없음)
+		// SAML 클라이언트 ID 는 env 로 대체하지 않는다. aws 는 CspRole → 소속 Config 순서(발급과 같은 함수), 나머지는 CspRole 값만
 		samlClientID, _ := req.ExtendedConfig["saml_client_id"].(string)
+		if req.CspType == "aws" {
+			id, err := userSamlClientID(&model.CspRole{ID: role.ID, CspType: "aws", ExtendedConfig: req.ExtendedConfig,
+				CspIdpConfigID: role.CspIdpConfigID, CspIdpConfig: role.CspIdpConfig})
+			if err != nil {
+				return fmt.Errorf("extendedConfig.saml_client_id is not set; issuing SAML credentials will fail until it is set (PUT /api/roles/csp/id/%d): %w", role.ID, err)
+			}
+			samlClientID = id
+		}
 		if samlClientID == "" {
-			if req.CspType == "aws" || req.CspType == "alibaba" {
+			if req.CspType == "alibaba" {
 				return fmt.Errorf("extendedConfig.saml_client_id is not set; issuing SAML credentials will fail until it is set (PUT /api/roles/csp/id/%d)", role.ID)
 			}
 			return nil
@@ -303,6 +325,9 @@ func (s *CspRoleService) UpdateCspRole(id uint, req *model.CreateCspRoleRequest)
 	if err != nil {
 		return fmt.Errorf("failed to get existing role: %v", err)
 	}
+	if err := s.guardUserSamlClient(req.ExtendedConfig); err != nil {
+		return err
+	}
 	// 관리용 Role 레코드는 IAM 으로 바꾸지 않고, 다른 레코드를 관리용 Role 로 바꾸는 것도 막는다 (409)
 	if err := s.GuardCspRoleNotManagementRole(existingRole, "updated"); err != nil {
 		return err
@@ -352,6 +377,9 @@ func (s *CspRoleService) UpdateCspRole(id uint, req *model.CreateCspRoleRequest)
 			return cspRoleRequestErrorf("cspIdpConfigId %d does not match CSP role %s (config: active=%t cspType=%s, role cspType=%s)",
 				cfg.ID, existingRole.Name, cfg.IsActive, cspType, existingRole.CspType)
 		}
+		if err := s.guardMappedAuthMethod(existingRole, cfg); err != nil {
+			return err
+		}
 		existingRole.CspIdpConfigID = req.CspIdpConfigID
 		accountID := cfg.CspAccountID
 		existingRole.CspAccountID = &accountID
@@ -368,7 +396,22 @@ func (s *CspRoleService) CleanupExpiredCredentials() error {
 }
 
 // CreateCspRoles 복수 CSP 역할을 생성합니다.
+// 이름은 처리 전에 모두 검사한다 (뒤 항목의 이름 오류로 400 을 돌려주면서 앞 항목이 남지 않게).
+// 이름 외의 오류는 순서대로 처리하다가 멈추므로, 앞에서 처리한 항목은 남는다.
 func (s *CspRoleService) CreateCspRoles(req *model.CreateCspRolesRequest) ([]*model.CspRole, error) {
+	for i := range req.CspRoles {
+		if err := normalizeCreateCspRoleName(&req.CspRoles[i]); err != nil {
+			return nil, fmt.Errorf("cspRoles[%d]: %w", i, err)
+		}
+	}
+	for i := range req.CspRoles {
+		if err := s.guardUserSamlClient(req.CspRoles[i].ExtendedConfig); err != nil {
+			return nil, fmt.Errorf("cspRoles[%d]: %w", i, err)
+		}
+	}
+	if err := s.precheckBatchAuthMethods(req.CspRoles); err != nil {
+		return nil, err
+	}
 	var createdRoles []*model.CspRole
 	for _, cspRoleReq := range req.CspRoles {
 		createdRole, err := s.CreateCspRole(&cspRoleReq)
