@@ -44,6 +44,26 @@ sequenceDiagram
 - Client used: `MC_IAM_MANAGER_KEYCLOAK_CLIENT_NAME` / `MC_IAM_MANAGER_KEYCLOAK_CLIENT_SECRET` ([src/service/keycloak_service.go](https://github.com/m-cmp/mc-iam-manager/blob/main/src/service/keycloak_service.go) `Login`).
 - Token lifetime is the realm setting; `MC_IAM_MANAGER_ACCESS_TOKEN_LIFESPAN` (seconds, default 1800, minimum 300) is applied when the realm is created ([src/config/keycloak.go](https://github.com/m-cmp/mc-iam-manager/blob/main/src/config/keycloak.go)).
 
+### Session lifetimes
+
+| Keycloak realm setting | Value after initial setup | Set by |
+|---|---|---|
+| Access Token Lifespan | 1800 (30 min) | `MC_IAM_MANAGER_ACCESS_TOKEN_LIFESPAN` |
+| SSO Session Idle | 3600 (1 h) | `MC_IAM_MANAGER_SSO_SESSION_IDLE_TIMEOUT` |
+| SSO Session Max | 36000 (10 h) | Keycloak default |
+| Client Session Idle / Max | 0 (use the SSO Session values) | Keycloak default |
+
+- A refresh token expires at the shorter of SSO Session Idle and the time left until SSO Session Max. Each refresh restarts the idle time, but never extends SSO Session Max.
+- Keep Access Token Lifespan < SSO Session Idle <= SSO Session Max. If you set Client Session Idle, a value shorter than SSO Session Idle shortens the refresh token.
+
+**Existing installations** keep their current value: IAM Manager does not change the realm at start-up, and a setup re-run skips the realm step. Change it in the Keycloak admin console (realm > Realm settings > Sessions > SSO Session Idle), or run this in the Keycloak container after `kcadm.sh config credentials`:
+
+```bash
+/opt/keycloak/bin/kcadm.sh update realms/<realm> -s ssoSessionIdleTimeout=3600
+```
+
+Tokens issued before the change keep their expiry. The new value applies from the next login or refresh.
+
 ## Refresh, Validate, Logout
 
 ```mermaid

@@ -581,11 +581,13 @@ func (s *keycloakService) CheckRealm(ctx context.Context) (bool, error) {
 
 func (s *keycloakService) CreateRealm(ctx context.Context, accessToken string) (bool, error) {
 	lifespanSec := config.AccessTokenLifespanSec()
+	ssoIdleSec, _ := config.SsoSessionIdleTimeoutSec()
 	newRealm := gocloak.RealmRepresentation{
-		Realm:               gocloak.StringP(config.KC.Realm),
-		Enabled:             gocloak.BoolP(true),
-		DisplayName:         gocloak.StringP(config.KC.Realm),
-		AccessTokenLifespan: gocloak.IntP(lifespanSec),
+		Realm:                 gocloak.StringP(config.KC.Realm),
+		Enabled:               gocloak.BoolP(true),
+		DisplayName:           gocloak.StringP(config.KC.Realm),
+		AccessTokenLifespan:   gocloak.IntP(lifespanSec),
+		SsoSessionIdleTimeout: gocloak.IntP(ssoIdleSec),
 	}
 	realmInfo, err := config.KC.Client.CreateRealm(ctx, accessToken, newRealm)
 	if err != nil {
@@ -595,20 +597,32 @@ func (s *keycloakService) CreateRealm(ctx context.Context, accessToken string) (
 	return true, nil
 }
 
-func (s *keycloakService) ensureAccessTokenLifespan(ctx context.Context, accessToken string) error {
+// ensureRealmTokenSettings 이미 있는 realm 의 access token 수명과 SSO Session Idle 을 환경변수 값으로 맞춘다.
+// SSO Session Idle 은 환경변수로 직접 지정했을 때만 바꾼다 (관리자가 콘솔에서 정한 값을 기본값으로 덮지 않는다)
+func (s *keycloakService) ensureRealmTokenSettings(ctx context.Context, accessToken string) error {
 	lifespanSec := config.AccessTokenLifespanSec()
+	ssoIdleSec, ssoIdleExplicit := config.SsoSessionIdleTimeoutSec()
 	realm, err := config.KC.Client.GetRealm(ctx, accessToken, config.KC.Realm)
 	if err != nil {
 		return fmt.Errorf("failed to get realm '%s': %w", config.KC.Realm, err)
 	}
-	if realm.AccessTokenLifespan != nil && *realm.AccessTokenLifespan == lifespanSec {
+	changed := false
+	if realm.AccessTokenLifespan == nil || *realm.AccessTokenLifespan != lifespanSec {
+		realm.AccessTokenLifespan = gocloak.IntP(lifespanSec)
+		changed = true
+	}
+	if ssoIdleExplicit && (realm.SsoSessionIdleTimeout == nil || *realm.SsoSessionIdleTimeout != ssoIdleSec) {
+		realm.SsoSessionIdleTimeout = gocloak.IntP(ssoIdleSec)
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
-	realm.AccessTokenLifespan = gocloak.IntP(lifespanSec)
 	if err := config.KC.Client.UpdateRealm(ctx, accessToken, *realm); err != nil {
-		return fmt.Errorf("failed to update access token lifespan for realm '%s': %w", config.KC.Realm, err)
+		return fmt.Errorf("failed to update token settings for realm '%s': %w", config.KC.Realm, err)
 	}
-	log.Printf("[INFO] Keycloak realm '%s' access token lifespan set to %ds", config.KC.Realm, lifespanSec)
+	log.Printf("[INFO] Keycloak realm '%s' token settings updated: access token lifespan %ds, SSO session idle %ds",
+		config.KC.Realm, lifespanSec, gocloak.PInt(realm.SsoSessionIdleTimeout))
 	return nil
 }
 
@@ -1027,8 +1041,8 @@ func (s *keycloakService) SetupInitialKeycloakAdmin(ctx context.Context, adminTo
 			return "", fmt.Errorf("failed to create realm: %w", err)
 		}
 		log.Print("[DEBUG] createRealm ", createRealm)
-	} else if err := s.ensureAccessTokenLifespan(ctx, adminToken.AccessToken); err != nil {
-		log.Printf("[WARN] failed to ensure access token lifespan: %v", err)
+	} else if err := s.ensureRealmTokenSettings(ctx, adminToken.AccessToken); err != nil {
+		log.Printf("[WARN] failed to ensure realm token settings: %v", err)
 	}
 
 	existClient, err := s.ExistClient(ctx, adminToken.AccessToken)
