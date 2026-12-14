@@ -124,7 +124,7 @@ menus:
     parentid: cloudsps
     displayname: CSP Accounts
     restype: menu
-    isaction: false
+    isaction: true
     priority: 5
     menunumber: 1206
 
