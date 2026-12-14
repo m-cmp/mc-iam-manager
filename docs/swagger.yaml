@@ -1396,6 +1396,29 @@ definitions:
           type: string
         type: array
     type: object
+  model.KeycloakSessionResponse:
+    properties:
+      accessTokenLifespan:
+        example: 1800
+        type: integer
+      clientSessionIdleTimeout:
+        description: 0 이면 SSO Session 값을 따른다
+        example: 0
+        type: integer
+      clientSessionMaxLifespan:
+        example: 0
+        type: integer
+      ssoSessionIdleTimeout:
+        example: 3600
+        type: integer
+      ssoSessionMaxLifespan:
+        example: 36000
+        type: integer
+      warnings:
+        items:
+          type: string
+        type: array
+    type: object
   model.MciamPermission:
     properties:
       action:
@@ -2288,6 +2311,42 @@ definitions:
         type: integer
     required:
     - role_id
+    type: object
+  model.UpdateKeycloakSessionRequest:
+    properties:
+      ssoSessionIdleTimeout:
+        example: 3600
+        type: integer
+    required:
+    - ssoSessionIdleTimeout
+    type: object
+  model.UpdateKeycloakSessionResponse:
+    properties:
+      accessTokenLifespan:
+        example: 1800
+        type: integer
+      changed:
+        type: boolean
+      clientSessionIdleTimeout:
+        description: 0 이면 SSO Session 값을 따른다
+        example: 0
+        type: integer
+      clientSessionMaxLifespan:
+        example: 0
+        type: integer
+      previousSsoSessionIdleTimeout:
+        example: 1800
+        type: integer
+      ssoSessionIdleTimeout:
+        example: 3600
+        type: integer
+      ssoSessionMaxLifespan:
+        example: 36000
+        type: integer
+      warnings:
+        items:
+          type: string
+        type: array
     type: object
   model.UpdateOrganizationRequest:
     properties:
@@ -9195,6 +9254,93 @@ paths:
       security:
       - BearerAuth: []
       summary: Sync the user SAML role pairs with Keycloak
+      tags:
+      - setup
+  /api/setup/keycloak-session:
+    get:
+      description: Returns the token and session lifetimes (seconds) of the IAM realm.
+        clientSessionIdleTimeout and clientSessionMaxLifespan are 0 when they follow
+        the SSO session values. warnings lists settings that make refresh tokens expire
+        earlier than expected.
+      operationId: getKeycloakSession
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.KeycloakSessionResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "502":
+          description: Keycloak call failed (keycloak_error)
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Get Keycloak session lifetimes
+      tags:
+      - setup
+    put:
+      consumes:
+      - application/json
+      description: |-
+        Changes only ssoSessionIdleTimeout (seconds) of the IAM realm; any other field is rejected with 400. The value must be longer than accessTokenLifespan and not longer than ssoSessionMaxLifespan.
+        It applies to every user of the realm from the next login or refresh; tokens issued before keep their expiry. changed is false when the value was already set. Each change is written to the server log with the user who made it.
+      operationId: updateKeycloakSession
+      parameters:
+      - description: ssoSessionIdleTimeout (seconds)
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.UpdateKeycloakSessionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.UpdateKeycloakSessionResponse'
+        "400":
+          description: invalid_request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "502":
+          description: Keycloak call failed or the change could not be confirmed (keycloak_error)
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Change the Keycloak SSO Session Idle
       tags:
       - setup
   /api/setup/migrate-kc-group-identifiers:

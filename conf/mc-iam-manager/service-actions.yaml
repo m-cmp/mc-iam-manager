@@ -698,6 +698,10 @@ serviceActions:
             method: get
             resourcePath: /api/groups/id/{groupId}/workspaces
             description: 그룹에 매핑된 워크스페이스 및 역할 목록을 조회합니다.
+        getKeycloakSession:
+            method: get
+            resourcePath: /api/setup/keycloak-session
+            description: Returns the token and session lifetimes (seconds) of the IAM realm.
         getMciamPermissionByID:
             method: get
             resourcePath: /api/permissions/mciam/id/{id}
@@ -1250,6 +1254,10 @@ serviceActions:
             method: put
             resourcePath: /api/groups/id/{groupId}/workspaces/{workspaceId}
             description: 그룹-워크스페이스 매핑의 역할을 변경합니다.
+        updateKeycloakSession:
+            method: put
+            resourcePath: /api/setup/keycloak-session
+            description: Changes only the SSO Session Idle (ssoSessionIdleTimeout) of the IAM realm. It must be longer than the access token lifespan and not longer than SSO Session Max.
         updateMapping:
             method: put
             resourcePath: /api/mcmp-apis/permission-action-mappings/permissions/{permissionId}/actions/{actionId}

@@ -115,6 +115,26 @@ The API has no single response envelope. Expect these shapes:
 
 When `MC_IAM_MANAGER_DEBUG=true` ([`src/config/debug.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/config/debug.go)), Echo debug mode is on and error responses can include internal error strings. Keep it off outside local development.
 
+## Keycloak Session Settings
+
+`GET` and `PUT /api/setup/keycloak-session` (PlatformAdmin) read the token and session lifetimes of the IAM realm and change its SSO Session Idle. Use them on an installed system; a setup re-run and an image upgrade do not change this value.
+
+```bash
+curl -s "$IAM/api/setup/keycloak-session" -H "Authorization: Bearer $ACCESS_TOKEN"
+# {"accessTokenLifespan":1800,"ssoSessionIdleTimeout":1800,"ssoSessionMaxLifespan":36000,
+#  "clientSessionIdleTimeout":0,"clientSessionMaxLifespan":0,"warnings":["..."]}
+
+curl -s -X PUT "$IAM/api/setup/keycloak-session" -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" -d '{"ssoSessionIdleTimeout":3600}'
+# the same fields, plus "previousSsoSessionIdleTimeout":1800,"changed":true
+```
+
+- Only `ssoSessionIdleTimeout` (seconds) can be changed. Any other field returns 400.
+- The value must be longer than `accessTokenLifespan` and not longer than `ssoSessionMaxLifespan`; otherwise 400. If the access token and refresh token expire together, an expired access token cannot be refreshed.
+- It applies to **every user of the realm** from the next login or refresh. Tokens issued before keep their expiry.
+- The old value, the new value and the Keycloak user id of the caller are written to the server log.
+- Errors are `{error, errorCode}`: 400 `invalid_request`, 502 `keycloak_error`.
+
 ## Calling the API with curl
 
 ```mermaid
