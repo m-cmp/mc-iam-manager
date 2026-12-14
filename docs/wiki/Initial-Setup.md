@@ -64,7 +64,7 @@ On success the script prints `=== Automated setup completed successfully ===` an
 Implemented in `SetupInitialAdmin` ([`src/handler/admin_handler.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/handler/admin_handler.go)) and `SetupInitialKeycloakAdmin` ([`src/service/keycloak_service.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/service/keycloak_service.go)). The route needs no authentication (`/initial-admin` is in the auth skip list in [`src/main.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/main.go)).
 
 1. Logs in to Keycloak as `MC_IAM_MANAGER_KEYCLOAK_ADMIN`. If a platform admin user already exists, returns **403** `platform admin is already initialized` and changes nothing (500 if that check fails).
-2. Creates the realm `MC_IAM_MANAGER_KEYCLOAK_REALM` (access token lifetime `MC_IAM_MANAGER_ACCESS_TOKEN_LIFESPAN`) and the client `MC_IAM_MANAGER_KEYCLOAK_CLIENT_NAME`, if they do not exist.
+2. Creates the realm `MC_IAM_MANAGER_KEYCLOAK_REALM` (access token lifetime `MC_IAM_MANAGER_ACCESS_TOKEN_LIFESPAN`, SSO Session Idle `MC_IAM_MANAGER_SSO_SESSION_IDLE_TIMEOUT`) and the client `MC_IAM_MANAGER_KEYCLOAK_CLIENT_NAME`, if they do not exist.
    It also ensures the CSP federation client `MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME`: if missing it is created with `MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET` (confidential, service accounts and direct access grants on, standard flow off, audience mapper); if it exists only a missing audience mapper is added. A secret mismatch is only logged as a warning.
 3. Creates the Keycloak user `MC_IAM_MANAGER_PLATFORMADMIN_ID` with first name, last name and e-mail from `MC_IAM_MANAGER_PLATFORMADMIN_*`, if it does not exist, and sets `MC_IAM_MANAGER_PLATFORMADMIN_PASSWORD`. **An existing user's password is not changed.** All five `MC_IAM_MANAGER_PLATFORMADMIN_*` variables must be set.
 4. Syncs the user into the IAM DB, using the request body's `email`.
@@ -146,6 +146,7 @@ What a re-run does to existing data:
 | 8-1 | If the role is already assigned, the API returns 409. The script prints a warning and continues. |
 
 - **Login:** Step 2 uses `MC_IAM_MANAGER_PLATFORMADMIN_ID` / `_PASSWORD`. If they do not match the Keycloak user, the script stops with HTTP 401. Changing `.env` does not change an existing user's password.
+- **Token and session lifetimes:** a re-run skips Step 1, so changed `MC_IAM_MANAGER_ACCESS_TOKEN_LIFESPAN` and `MC_IAM_MANAGER_SSO_SESSION_IDLE_TIMEOUT` values are not applied. Change the realm in Keycloak ([Session lifetimes](Authentication-and-Authorization#session-lifetimes)).
 - **First run stopped partway through Step 1:** once the platform admin role has been assigned, a re-run skips Step 1. The later steps create the database user, the roles in `PREDEFINED_ROLE`, the workspace, menus and organizations. They do **not** create the predefined Keycloak realm roles (`MC_IAM_MANAGER_PREDEFINED_PLATFORM_ROLE`) or the default company. Create those yourself (the company with `POST /api/company`).
 
 ## After setup
