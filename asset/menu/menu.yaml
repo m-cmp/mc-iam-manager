@@ -124,7 +124,7 @@ menus:
     parentid: cloudsps
     displayname: CSP Accounts
     restype: menu
-    isaction: false
+    isaction: true
     priority: 5
     menunumber: 1206
 
@@ -305,7 +305,7 @@ menus:
     menunumber: 2109
     viewtype: iframe
     frameworkservice: mc-workflow-manager-fe
-    path: /web/workflow/list
+    path: /web/workflows/workflow/list
 
   - id: mceventlistener
     parentid: workflows
