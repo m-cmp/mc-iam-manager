@@ -36,6 +36,9 @@ type CspValidationService struct {
 	gcpCredServiceIface GcpCredentialService // 테스트 주입용 (nil이면 NewGcpCredentialService() 사용)
 	// trustVerifier AWS provider·신뢰 정책 단계를 관리용 자격증명으로 확인한다 (IAM-BUG-045, IAM-TECH-045 M2). nil 이면 CspRoleService
 	trustVerifier valTrustVerifier
+	// samlIssuer·issuePairLookup AWS 서비스 계정 방식 발급과 같은 경로로 진단한다 (IAM-TECH-058). nil 이면 Keycloak·DB
+	samlIssuer      samlAssertionIssuer
+	issuePairLookup samlIssuePairLookup
 }
 
 // valTrustVerifier 진단 API 의 AWS provider·신뢰 정책 단계 (CspRoleService 가 만족한다, 테스트는 mock)
@@ -555,13 +558,23 @@ func (s *CspValidationService) validateAWSWithSAML(ctx context.Context, userID u
 		}
 		principalArn = cspRole.IdpIdentifier
 		roleArn = cspRole.IamIdentifier
-		// SAML 클라이언트 ID 는 발급(csp_credential_service Check 1)과 같이 extendedConfig.saml_client_id 에서만 읽는다
-		extConfig, _ := cspRole.ExtendedConfig["saml_client_id"].(string)
-		if extConfig == "" {
-			return "", samlClientIDMissingError(cspRole.ID, cspType)
+		// SAML 클라이언트 ID 는 발급(csp_credential_service Check 1)과 같은 함수로 정한다 (CspRole → 소속 Config)
+		id, err := userSamlClientID(cspRole)
+		if err != nil {
+			return "", err
 		}
-		samlClientAudience = extConfig
-		return fmt.Sprintf("principalArn=%s roleArn=%s samlClient=%s", principalArn, roleArn, samlClientAudience), nil
+		samlClientAudience = id
+		if !samlIssueByServiceAccount(cspRole) {
+			return fmt.Sprintf("principalArn=%s roleArn=%s samlClient=%s", principalArn, roleArn, samlClientAudience), nil
+		}
+		lookup := s.issuePairLookup
+		if lookup == nil {
+			lookup = dbIssuePairLookup(s.db)
+		}
+		if err := checkIssuePairReady(cspRole, samlClientAudience, lookup); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("principalArn=%s roleArn=%s samlClient=%s exchange=%s(service account, role pair applied)", principalArn, roleArn, samlClientAudience, SamlExchangeClientIssue), nil
 	}) {
 		return buildFailedResponse(cspType, authMethod, 2, steps), nil
 	}
@@ -578,7 +591,7 @@ func (s *CspValidationService) validateAWSWithSAML(ctx context.Context, userID u
 	// token exchange audience는 Keycloak 클라이언트 ID (kcSamlClientID) 사용
 	var samlAssertion string
 	if !stepRunner(steps, 3, awsKeycloakSamlAssertionRemediation, func() (string, error) {
-		assertion, err := s.keycloakService.GetSamlAssertionByServiceAccount(ctx, kcSamlClientID)
+		assertion, err := issueAwsSamlAssertion(ctx, samlRole, kcSamlClientID, s.keycloakService, s.samlIssuer)
 		if err != nil {
 			return "", fmt.Errorf("SAML Assertion 발급 실패: %v — Keycloak SAML 클라이언트 설정 확인", err)
 		}

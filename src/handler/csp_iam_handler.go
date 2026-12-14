@@ -47,7 +47,7 @@ func parseCspAccountID(c echo.Context) (uint, error) {
 
 // CreateIAMRole godoc
 // @Summary CSP IAM 역할 생성
-// @Description Disabled (IAM-BUG-046): always 400. Use POST /api/roles/csp to create or register a CSP role (the trust policy is built from the IdP config).
+// @Description Disabled: always 400. Use POST /api/roles/csp to create or register a CSP role (the trust policy is built from the IdP config).
 // @Tags csp-iam
 // @Accept json
 // @Produce json
@@ -98,7 +98,7 @@ func (h *CspIAMHandler) GetIAMRole(c echo.Context) error {
 
 // UpdateIAMRole godoc
 // @Summary CSP IAM 역할 수정
-// @Description Disabled (IAM-BUG-046): always 400. It replaced the whole trust policy without Federated and Condition. Use POST /api/csp-target-roles/id/{id}/trust-policy/sync.
+// @Description Disabled: always 400. It replaced the whole trust policy without Federated and Condition. Use POST /api/csp-target-roles/id/{id}/trust-policy/sync.
 // @Tags csp-iam
 // @Accept json
 // @Produce json
@@ -117,7 +117,7 @@ func (h *CspIAMHandler) UpdateIAMRole(c echo.Context) error {
 
 // DeleteIAMRole godoc
 // @Summary CSP IAM 역할 삭제
-// @Description Disabled (IAM-BUG-046): always 400. Use DELETE /api/roles/csp/id/{id} (detaches IAM policies and keeps registered roles in AWS).
+// @Description Disabled: always 400. Use DELETE /api/roles/csp/id/{id} (detaches IAM policies and keeps registered roles in AWS).
 // @Tags csp-iam
 // @Accept json
 // @Produce json

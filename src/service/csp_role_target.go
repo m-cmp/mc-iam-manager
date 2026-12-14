@@ -71,11 +71,14 @@ var awsRolePollInterval = time.Second
 var awsRoleNamePattern = regexp.MustCompile(`^[\w+=,.@-]{1,64}$`)
 
 // NormalizeTargetCspRoleName 요청 cspRoleName 을 대상 CSP Role 이름으로 정규화한다.
-// 비어 있으면 요청 오류(자동 명명하지 않음, IAM-BUG-043). mciam- 접두사가 없으면 붙인다.
+// 비어 있거나 mciam- 접두사뿐이면 요청 오류(자동 명명하지 않음, IAM-BUG-043·062). mciam- 접두사가 없으면 붙인다.
 func NormalizeTargetCspRoleName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", cspRoleRequestErrorf("cspRoleName is required")
+	}
+	if name == constants.CspRoleNamePrefix {
+		return "", cspRoleRequestErrorf("cspRoleName needs a name after the %q prefix", name)
 	}
 	if !strings.HasPrefix(name, constants.CspRoleNamePrefix) {
 		name = constants.CspRoleNamePrefix + name
@@ -87,6 +90,19 @@ func validateTargetCspRoleName(name, cspType string) error {
 	if cspType == "aws" && !awsRoleNamePattern.MatchString(name) {
 		return cspRoleRequestErrorf("invalid AWS role name %q: 1-64 characters of letters, digits and +=,.@_-", name)
 	}
+	return nil
+}
+
+// normalizeCreateCspRoleName 생성 요청의 이름을 정규화하고 검사한다. 길이는 접두사를 붙인 최종 이름으로 본다 (IAM-BUG-062)
+func normalizeCreateCspRoleName(req *model.CreateCspRoleRequest) error {
+	name, err := NormalizeTargetCspRoleName(req.CspRoleName)
+	if err != nil {
+		return err
+	}
+	if err := validateTargetCspRoleName(name, req.CspType); err != nil {
+		return err
+	}
+	req.CspRoleName = name
 	return nil
 }
 
@@ -328,6 +344,9 @@ func (s *CspRoleService) ResolveTargetCspRole(req *model.CreateCspRoleRequest) (
 	if err := validateTargetCspRoleName(name, req.CspType); err != nil {
 		return nil, "", err
 	}
+	if err := s.guardUserSamlClient(req.ExtendedConfig); err != nil {
+		return nil, "", err
+	}
 
 	if err := s.GuardNotManagementRole(name, "", "mapped"); err != nil {
 		return nil, "", err
@@ -349,6 +368,9 @@ func (s *CspRoleService) ResolveTargetCspRole(req *model.CreateCspRoleRequest) (
 	case existing != nil && existing.Status != "failed":
 		role = existing
 	case req.CspType == "aws":
+		if err := s.guardMappedAuthMethod(existing, idpConfig); err != nil {
+			return nil, "", err
+		}
 		api, err := s.awsRoleClientFor(idpConfig)
 		if err != nil {
 			return nil, "", err

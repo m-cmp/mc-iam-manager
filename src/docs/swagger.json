@@ -1147,7 +1147,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new CSP IDP configuration",
+                "description": "Create a new CSP IDP configuration\nFor an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1316,7 +1316,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update CSP IDP configuration details",
+                "description": "Update CSP IDP configuration details\nWhen saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2355,7 +2355,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get the policy document content",
+                "description": "Get the policy document. A document stored in the DB is returned as is, without calling AWS.\nFor a managed or custom policy of an aws account that has an ARN but no stored document, the default version is read from AWS and returned as a policy JSON object in the same format as a stored document (no \"document\" wrapper); it is not saved. AWS is called with the management role of the account's only active OIDC IdP config that has role_arn.\n400 invalid_request when there is no such config or more than one (SAML and SECRET_KEY configs are not used), or the CSP account does not exist. 404 not_found when the policy is not registered, does not exist in AWS (GetPolicy), or has no document. 502 csp_error when assuming the role or another AWS call fails, or the document from AWS cannot be decoded or parsed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2404,6 +2404,15 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -2675,7 +2684,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Disabled (IAM-BUG-046): always 400. Use POST /api/roles/csp to create or register a CSP role (the trust policy is built from the IdP config).",
+                "description": "Disabled: always 400. Use POST /api/roles/csp to create or register a CSP role (the trust policy is built from the IdP config).",
                 "consumes": [
                     "application/json"
                 ],
@@ -2811,7 +2820,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Disabled (IAM-BUG-046): always 400. It replaced the whole trust policy without Federated and Condition. Use POST /api/csp-target-roles/id/{id}/trust-policy/sync.",
+                "description": "Disabled: always 400. It replaced the whole trust policy without Federated and Condition. Use POST /api/csp-target-roles/id/{id}/trust-policy/sync.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2875,7 +2884,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Disabled (IAM-BUG-046): always 400. Use DELETE /api/roles/csp/id/{id} (detaches IAM policies and keeps registered roles in AWS).",
+                "description": "Disabled: always 400. Use DELETE /api/roles/csp/id/{id} (detaches IAM policies and keeps registered roles in AWS).",
                 "consumes": [
                     "application/json"
                 ],
@@ -6981,7 +6990,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new csp role",
+                "description": "Create a new csp role. cspRoleName is required: surrounding spaces are removed, and \"mciam-\" is added unless the name already starts with it.\nFor aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7051,7 +7060,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new mapping between role and CSP role",
+                "description": "Create a new mapping between role and CSP role\nFor an AWS SAML CSP role whose IdP config has saml_client_id, the user role pair is also added to Keycloak. The mapping is saved even if Keycloak fails; the body then has samlPair (status applied | failed) and warnings.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7479,7 +7488,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create multiple new csp roles",
+                "description": "Create multiple new csp roles. The name rules are the same as for POST /api/roles/csp. All names are checked first: if any name is invalid, 400 is returned and none of the items are processed.\nOther errors stop at the failing item; items processed before it are kept.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7653,7 +7662,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "CspRole(mcmp_role_csp_roles) 레코드를 수정합니다. Name/Description/ExtendedConfig를 반영합니다.\nAWS의 경우 클라우드 측 리소스는 건드리지 않고 DB만 갱신합니다(SAML saml_client_id 등 설정용).",
+                "description": "CspRole(mcmp_role_csp_roles) 레코드를 수정합니다. Name/Description/ExtendedConfig를 반영합니다.\nAWS의 경우 클라우드 측 리소스는 건드리지 않고 DB만 갱신합니다(SAML saml_client_id 등 설정용).\nextendedConfig.saml_client_id must not be the management SAML client (400). For a mapped AWS SAML role whose IdP config has saml_client_id, the user role pair is synced in Keycloak after the update; the response then also has samlPair and warnings.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7725,7 +7734,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Delete a CSP role (mcmp_role_csp_roles). Role masters and their csp sub are kept (use DeleteCspRoleMaster for those).\n1) The management role (IdP Config role_arn) is protected: 409 protected.\n2) Policies attached through IAM are detached in AWS first. If a detach fails, the attachment is kept with aws_status=detach_failed and the response is 200 with result=detach_failed, bindingResults and warnings; the CSP role and its role master mappings are kept. Send the request again after fixing the cause.\n3) Roles that IAM created in AWS (origin=created): if the AWS role has policies or instance profiles that IAM did not attach, 409 conflict with unmanagedAttachedPolicies, unmanagedInlinePolicies and instanceProfiles, and nothing is changed. Otherwise the AWS role is deleted (already deleted in AWS is fine). A missing list permission returns 502 csp_error with the permission name.\n4) Roles that already existed in AWS (origin=registered or empty): the AWS role is kept and only the IAM registration is removed.\n5) Role master mappings, policy mappings and the CSP role row are deleted in one transaction: 204.\n400 when the IdP config needed for AWS calls cannot be determined (set cspIdpConfigId with PUT /api/roles/csp/id/{roleId}).",
+                "description": "Delete a CSP role (mcmp_role_csp_roles). Role masters and their csp sub are kept (use DeleteCspRoleMaster for those).\n1) The management role (IdP Config role_arn) is protected: 409 protected.\n2) Policies attached through IAM are detached in AWS first. If a detach fails, the attachment is kept with aws_status=detach_failed and the response is 200 with result=detach_failed, bindingResults and warnings; the CSP role and its role master mappings are kept. Send the request again after fixing the cause.\n3) Roles that IAM created in AWS (origin=created): if the AWS role has policies or instance profiles that IAM did not attach, 409 conflict with unmanagedAttachedPolicies, unmanagedInlinePolicies and instanceProfiles, and nothing is changed. Otherwise the AWS role is deleted (already deleted in AWS is fine). A missing list permission returns 502 csp_error with the permission name.\n4) Roles that already existed in AWS (origin=registered or empty): the AWS role is kept and only the IAM registration is removed.\n5) Role master mappings, policy mappings and the CSP role row are deleted in one transaction: 204.\n6) The user SAML role pairs of the role are removed from Keycloak right before the AWS deletion. If that cleanup fails, the deletion continues and the response is 200 with result deleted and warnings. If the deletion fails afterwards, the error body has warnings: SAML issuance with this role fails until it is deleted again or POST /api/setup/keycloak-saml/role-pairs/sync restores the pair.\n400 when the IdP config needed for AWS calls cannot be determined (set cspIdpConfigId with PUT /api/roles/csp/id/{roleId}).",
                 "consumes": [
                     "application/json"
                 ],
@@ -9938,6 +9947,135 @@
                 }
             }
         },
+        "/api/setup/keycloak-saml": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Creates only what is missing: the exchange clients (mciam-saml-mgmt, mciam-saml-issue), the management and user SAML clients and their token-exchange policies. Existing clients, mappers, scopes and policies are never changed; differences are reported as needs_attention.\nWith cspIdpConfigId (an aws SAML IdP config with role_arn and saml_provider_arn), the management role pair is also registered for the management exchange client. A pair that cannot be confirmed is recorded as failed with the reason; pairs registered earlier are not removed.\nThe user exchange policy is checked: exactly one client policy (POSITIVE) used only by the user token-exchange permission, allowing mciam-saml-issue (optionally also the existing OIDC client). Otherwise the item is needs_attention with guidance (case A: add the client to the policy with its full value; case B: create a dedicated policy and replace the permission's policy list in one PUT; manual). The policy is not changed.\nadminEventDetails is on, off or unknown; when admin event details are on, client secrets can be stored in the events. Secrets are never returned. Safe to run again after a failure.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "setup"
+                ],
+                "summary": "Set up Keycloak for AWS SAML (management and user exchange)",
+                "operationId": "setupKeycloakSaml",
+                "parameters": [
+                    {
+                        "description": "cspIdpConfigId (optional)",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/model.SetupKeycloakSamlRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "result: completed | needs_attention",
+                        "schema": {
+                            "$ref": "#/definitions/model.KeycloakSamlSetupResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "502": {
+                        "description": "a Keycloak call failed; result failed with the results so far",
+                        "schema": {
+                            "$ref": "#/definitions/model.KeycloakSamlSetupResult"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/setup/keycloak-saml/role-pairs/sync": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "For AWS SAML CSP roles whose IdP config has saml_client_id (service account issuance), computes from the role mappings and CSP roles which role pairs (RoleARN,ProviderARN) must exist as client roles of the user SAML client assigned to mciam-saml-issue, and fixes Keycloak and the records.\nActions: create (mapped but no record), repair (record failed, or the role or assignment is missing in Keycloak), remove (the CSP role was deleted, or its ARN or SAML client changed), keep (the IdP config went back to the password grant), skip (cannot be decided or checked), none.\nOnly pairs that IAM created or assigned are removed. Pairs created by an administrator, hard-coded mappers and management pairs are not touched. dryRun is true by default and returns the plan with reasons only.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "setup"
+                ],
+                "summary": "Sync the user SAML role pairs with Keycloak",
+                "operationId": "syncSamlRolePairs",
+                "parameters": [
+                    {
+                        "description": "dryRun (default true)",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/model.SamlPairSyncRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.SamlPairSyncResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/setup/migrate-kc-group-identifiers": {
             "post": {
                 "security": [
@@ -9945,7 +10083,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "각 조직의 Keycloak 그룹 식별자를 레거시 조직명 기준에서 유일성이 보장되는 organization_code 기준으로 이관합니다(IAM-BUG-029). 멱등성 보장 — 여러 번 호출해도 안전합니다.",
+                "description": "각 조직의 Keycloak 그룹 식별자를 레거시 조직명 기준에서 유일성이 보장되는 organization_code 기준으로 이관합니다. 멱등성 보장 — 여러 번 호출해도 안전합니다.",
                 "produces": [
                     "application/json"
                 ],
@@ -13295,7 +13433,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get temporary credentials for CSP\nAWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.\nregion: the request `region` is used first, otherwise `account_info.region` of the CSP account the target CSP role belongs to. The response carries the used `region` and `regionSource` (request|account|default|none).\nWhen neither is set, the CSP default region (Seoul) is used with regionSource `default` and a `warnings` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource `none`). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.",
+                "description": "Get temporary credentials for CSP\nAWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.\nAWS and Alibaba SAML: 400 invalid_request when `saml_client_id` is not set on the CSP role, or when Keycloak confirms that the SAML client (exact clientId match) or its Role mapper does not exist. Keycloak login, lookup or response errors return 500.\nregion: the request `region` is used first, otherwise `account_info.region` of the CSP account the target CSP role belongs to. The response carries the used `region` and `regionSource` (request|account|default|none).\nWhen neither is set, the CSP default region (Seoul) is used with regionSource `default` and a `warnings` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource `none`). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.",
                 "consumes": [
                     "application/json"
                 ],
@@ -14592,7 +14730,7 @@
                     "type": "string"
                 },
                 "trust_policy": {
-                    "description": "TrustPolicy AWS OIDC·SAML Role 의 신뢰 정책 판정 (IAM-TECH-045 M2, 진단 API 와 같은 판정)",
+                    "description": "TrustPolicy AWS OIDC·SAML Role 의 신뢰 정책 판정 (진단 API 와 같은 판정)",
                     "allOf": [
                         {
                             "$ref": "#/definitions/model.TrustPolicyCheck"
@@ -14852,7 +14990,7 @@
                     "type": "string"
                 },
                 "origin": {
-                    "description": "출처 (IAM-BUG-057): created = IAM 이 CSP 에 만든 Role, registered = CSP 에 이미 있던 Role 을 등록.\n빈 값(이전 레코드)은 registered 와 같이 다룬다. 삭제 시 created 만 CSP Role 까지 지운다.",
+                    "description": "출처: created = IAM 이 CSP 에 만든 Role, registered = CSP 에 이미 있던 Role 을 등록.\n빈 값(이전 레코드)은 registered 와 같이 다룬다. 삭제 시 created 만 CSP Role 까지 지운다.",
                     "type": "string"
                 },
                 "path": {
@@ -14998,6 +15136,10 @@
                             "$ref": "#/definitions/model.ReadinessStatus"
                         }
                     ]
+                },
+                "mappingWarning": {
+                    "description": "MappingWarning 매핑의 인증 방식이 소속 IdP Config 와 다르면 안내 (판정 상태는 바꾸지 않는다)",
+                    "type": "string"
                 },
                 "name": {
                     "type": "string"
@@ -15455,6 +15597,142 @@
                 "InvitationStatusAccepted",
                 "InvitationStatusRejected"
             ]
+        },
+        "model.KeycloakSamlPolicyGuidance": {
+            "type": "object",
+            "properties": {
+                "addClients": {
+                    "description": "추가할 클라이언트(A) 또는 전용 policy 가 허용할 클라이언트(B)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "allowedClients": {
+                    "description": "지금 허용된 클라이언트(clientId)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "case": {
+                    "description": "Case A: 그 policy 를 사용자용 permission 만 쓴다 → 전체 값을 보내며 클라이언트 추가.\nB: 다른 permission 도 쓴다 → 사용자용 전용 policy 를 만들어 PUT 한 번으로 교체. manual: 그 밖(직접 정리)",
+                    "type": "string"
+                },
+                "permissionId": {
+                    "type": "string"
+                },
+                "policyId": {
+                    "type": "string"
+                },
+                "policyName": {
+                    "type": "string"
+                },
+                "sharedWith": {
+                    "description": "그 policy 를 함께 쓰는 다른 permission",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "model.KeycloakSamlSetupItem": {
+            "type": "object",
+            "properties": {
+                "differences": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "guidance": {
+                    "description": "Guidance 사용자용 교환 policy 가 정상 조건과 다를 때 관리자가 직접 바꿀 방법. 설정 API 는 policy 를 바꾸지 않는다",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.KeycloakSamlPolicyGuidance"
+                        }
+                    ]
+                },
+                "kind": {
+                    "description": "exchange_client | saml_client | exchange_policy",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "exchange_policy 는 대상 SAML 클라이언트",
+                    "type": "string"
+                },
+                "purpose": {
+                    "type": "string"
+                },
+                "result": {
+                    "description": "created | unchanged | needs_attention",
+                    "type": "string"
+                }
+            }
+        },
+        "model.KeycloakSamlSetupPair": {
+            "type": "object",
+            "properties": {
+                "assignedByIam": {
+                    "type": "boolean"
+                },
+                "lastError": {
+                    "type": "string"
+                },
+                "pair": {
+                    "type": "string"
+                },
+                "roleCreatedByIam": {
+                    "type": "boolean"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.KeycloakSamlSetupResult": {
+            "type": "object",
+            "properties": {
+                "adminEventDetails": {
+                    "description": "on | off | unknown",
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.KeycloakSamlSetupItem"
+                    }
+                },
+                "managementPair": {
+                    "$ref": "#/definitions/model.KeycloakSamlSetupPair"
+                },
+                "managementSamlClientId": {
+                    "type": "string"
+                },
+                "result": {
+                    "description": "completed | needs_attention | failed",
+                    "type": "string"
+                },
+                "userSamlClientId": {
+                    "type": "string"
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
         },
         "model.MciamPermission": {
             "type": "object",
@@ -16370,6 +16648,66 @@
                 }
             }
         },
+        "model.SamlPairSyncItem": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "cspRoleId": {
+                    "type": "integer"
+                },
+                "cspRoleName": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "pair": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "recordId": {
+                    "type": "integer"
+                },
+                "result": {
+                    "type": "string"
+                },
+                "samlClientId": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.SamlPairSyncRequest": {
+            "type": "object",
+            "properties": {
+                "dryRun": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "model.SamlPairSyncResult": {
+            "type": "object",
+            "properties": {
+                "dryRun": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.SamlPairSyncItem"
+                    }
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "model.SendInvitationRequest": {
             "type": "object",
             "required": [
@@ -16395,6 +16733,15 @@
                 },
                 "username": {
                     "type": "string"
+                }
+            }
+        },
+        "model.SetupKeycloakSamlRequest": {
+            "type": "object",
+            "properties": {
+                "cspIdpConfigId": {
+                    "description": "선택. aws SAML IdP Config ID. 있으면 그 Config 의 관리용 쌍(role_arn,saml_provider_arn)도 등록한다",
+                    "type": "integer"
                 }
             }
         },

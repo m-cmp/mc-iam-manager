@@ -29,7 +29,21 @@ type fakeAwsPolicyAPI struct {
 	attachErr, detachErr, putErr, deleteErr                          error
 	lastPutDoc, lastPutName, lastAttachArn                           string
 	listPoliciesPages                                                [][]iamtypes.Policy // sync: 페이지별 정책
-	listPoliciesErr                                                  error
+	listPoliciesErr, getVersionErr                                   error
+}
+
+func (f *fakeAwsPolicyAPI) GetPolicyVersion(_ context.Context, in *iam.GetPolicyVersionInput, _ ...func(*iam.Options)) (*iam.GetPolicyVersionOutput, error) {
+	f.calls = append(f.calls, "getPolicyVersion:"+aws.ToString(in.PolicyArn)+":"+aws.ToString(in.VersionId))
+	if f.getVersionErr != nil {
+		return nil, f.getVersionErr
+	}
+	out := &iamtypes.PolicyVersion{VersionId: in.VersionId}
+	if p := f.policyStore()[aws.ToString(in.PolicyArn)]; p != nil {
+		if doc, ok := p.docs[aws.ToString(in.VersionId)]; ok {
+			out.Document = aws.String(doc)
+		}
+	}
+	return &iam.GetPolicyVersionOutput{PolicyVersion: out}, nil
 }
 
 func (f *fakeAwsPolicyAPI) ListPolicies(_ context.Context, in *iam.ListPoliciesInput, _ ...func(*iam.Options)) (*iam.ListPoliciesOutput, error) {
@@ -163,7 +177,13 @@ func (f *fakeAwsPolicyAPI) GetPolicy(_ context.Context, in *iam.GetPolicyInput, 
 	if p == nil {
 		return nil, noSuchEntity
 	}
-	return &iam.GetPolicyOutput{Policy: &iamtypes.Policy{Arn: aws.String(p.arn), PolicyName: aws.String(p.name), AttachmentCount: aws.Int32(p.attachments)}}, nil
+	out := &iamtypes.Policy{Arn: aws.String(p.arn), PolicyName: aws.String(p.name), AttachmentCount: aws.Int32(p.attachments)}
+	for _, v := range p.versions {
+		if v.IsDefaultVersion {
+			out.DefaultVersionId = v.VersionId
+		}
+	}
+	return &iam.GetPolicyOutput{Policy: out}, nil
 }
 
 func (f *fakeAwsPolicyAPI) CreatePolicy(_ context.Context, in *iam.CreatePolicyInput, _ ...func(*iam.Options)) (*iam.CreatePolicyOutput, error) {

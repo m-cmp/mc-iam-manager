@@ -2,6 +2,54 @@
 
 source ../../.env
 
+# ---- 출력 규칙 ----
+# 요청 본문, 응답 본문 전체, 비밀번호와 토큰(일부라도)은 출력하지 않는다. 이 스크립트의 출력은 컨테이너 로그에 남는다.
+
+# 표준 입력에서 비밀값으로 보이는 문자열을 가린다.
+# 이름이 password·_pass·secret·token 으로 끝나는 변수(대소문자 무관)의 값, "password=..." 같은 쌍, 32자 이상 이어지는 문자열(토큰 등)이 대상이다.
+mask_secrets() {
+    local text name
+    text=$(cat)
+    for name in $(compgen -v | grep -iE '(password|_pass|secret|token)$'); do
+        [ -n "${!name}" ] && text="${text//"${!name}"/<hidden>}"
+    done
+    printf '%s\n' "$text" | sed -E \
+        -e 's/(([Pp]assword|PASSWORD|[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Aa]uthorization|[Bb]earer)["'"'"']?[[:space:]]*[:=]?[[:space:]]*["'"'"']?)[^[:space:],"'"'"'}]{6,}/\1<hidden>/g' \
+        -e 's/[A-Za-z0-9_+=.-]{32,}/<hidden>/g'
+}
+
+# print_response <제목> <응답 본문>: JSON 의 message·error·errorCode 만 가려서 보여 준다. 항상 0 을 돌려준다.
+print_response() {
+    local msg
+    msg=$(printf '%s' "$2" | jq -r 'if type == "object" then [.message, .error, .errorCode] | map(select(type == "string" and . != "")) | unique | join(" / ") else "" end' 2>/dev/null | tr '\r\n' '  ' | mask_secrets | cut -c1-300)
+    if [ -n "${msg// /}" ]; then
+        echo "$1: $msg"
+    else
+        echo "$1: (response body not shown, ${#2} characters)"
+    fi
+    return 0
+}
+
+# print_auth_response <제목> <응답 본문>: 로그인·초기 설정용. 서버가 쓰는 고정 문구일 때만 보여 준다. 항상 0 을 돌려준다.
+print_auth_response() {
+    local msg
+    msg=$(printf '%s' "$2" | jq -r 'if type == "object" then ([.message, .error] | map(select(type == "string" and . != "")) | first // "") else "" end' 2>/dev/null)
+    case "$msg" in
+        "platform admin is already initialized"|"Failed to check existing platform admin"|\
+        "Keycloak configuration is not initialized"|"Failed to login as admin"|"Failed to get admin token"|\
+        "Failed to setup initial admin"|"Invalid request body"|"Initial admin setup completed successfully"|\
+        "Invalid request format"|"Please enter user ID and password"|\
+        "Keycloak user information not found (possible account synchronization issue)")
+            echo "$1: $msg" ;;
+        "Authentication failed:"*)
+            echo "$1: Authentication failed" ;;
+        *)
+            echo "$1: (response body not shown, ${#2} characters)" ;;
+    esac
+    return 0
+}
+# ---- 출력 규칙 끝 ----
+
 init_platform_admin() {
     echo "Initializing platform admin..."
     
@@ -16,7 +64,7 @@ init_platform_admin() {
         --header 'Content-Type: application/json' \
         --data "$json_data" \
         "$MC_IAM_MANAGER_HOST/api/initial-admin")
-    echo "Platform admin initialization response: $response"
+    print_auth_response "Platform admin initialization response" "$response"
 }
 
 login() {
@@ -28,7 +76,7 @@ login() {
         "password":"'"$MC_IAM_MANAGER_PLATFORMADMIN_PASSWORD"'"
     }' "$MC_IAM_MANAGER_HOST/api/auth/login")
     
-    echo "Login response: $response"
+    print_auth_response "Login response" "$response"
     
     # 디버깅: jq가 설치되어 있는지 확인
     if ! command -v jq &> /dev/null; then
@@ -39,15 +87,13 @@ login() {
     # 디버깅: 응답이 유효한 JSON인지 확인
     if ! echo "$response" | jq . > /dev/null 2>&1; then
         echo "ERROR: Invalid JSON response"
-        echo "Raw response: $response"
+        print_auth_response "Raw response" "$response"
         return 1
     fi
     
     # 디버깅: access_token 필드가 있는지 확인
     if ! echo "$response" | jq -e '.access_token' > /dev/null 2>&1; then
         echo "ERROR: access_token field not found in response"
-        echo "Available fields:"
-        echo "$response" | jq 'keys'
         return 1
     fi
     
@@ -56,11 +102,10 @@ login() {
     # 디버깅: 토큰이 제대로 추출되었는지 확인
     if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ] || [ "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" = "null" ]; then
         echo "ERROR: Failed to extract access token"
-        echo "Extracted token: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
         return 1
     fi
     
-    echo "Access token extracted successfully: ${MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN:0:20}..."
+    echo "Access token extracted successfully"
     echo "Login successful"
 }
 
@@ -76,7 +121,7 @@ init_predefined_roles() {
             --header "Authorization: Bearer $MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" \
             --data "$json_data" \
             "$MC_IAM_MANAGER_HOST/api/roles")
-        echo "Response for role $role: $response"
+        print_response "Response for role $role" "$response"
     done
     echo "Platform roles initialized"
 }
@@ -88,7 +133,7 @@ init_menu() {
         --header "Authorization: Bearer $MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" \
         --header 'Content-Type: application/json' \
         "$MC_IAM_MANAGER_HOST/api/setup/initial-menus")
-    echo "Menu initialization response: $response"
+    print_response "Menu initialization response" "$response"
     echo "Menu data initialized"
 
     # Also seed role-menu permissions from YAML after menus are loaded
@@ -147,7 +192,7 @@ init_menu_permissions() {
     http_code=$(printf '%s\n' "$http_and_body" | tail -n1)
     response=$(printf '%s\n' "$http_and_body" | sed '$d')
 
-    echo "Menu permission (YAML) initialization response (HTTP $http_code): $response"
+    print_response "Menu permission (YAML) initialization response (HTTP $http_code)" "$response"
 
     if [ "$http_code" != "200" ]; then
         echo "ERROR: Menu permission (YAML) initialization failed (HTTP $http_code)"
@@ -170,7 +215,7 @@ init_api_resources() {
         --header "Authorization: Bearer $MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" \
         --header 'Content-Type: application/json' \
         "$MC_IAM_MANAGER_HOST/api/setup/sync-mcmp-apis")
-    echo "API resources initialization response: $response"
+    print_response "API resources initialization response" "$response"
     echo "API resources initialized"
 }
 
@@ -181,7 +226,7 @@ init_cloud_resources() {
         --header 'Content-Type: multipart/form-data' \
         --form "file=@./cloud-resource.yaml" \
         "$MC_IAM_MANAGER_HOST/api/resource/file/framework/all")
-    echo "Cloud resources initialization response: $response"
+    print_response "Cloud resources initialization response" "$response"
     echo "Cloud resources initialized"
 }
 
@@ -191,7 +236,7 @@ map_api_cloud_resources() {
         --header "Authorization: Bearer $MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" \
         --header 'Content-Type: application/json' \
         "$MC_IAM_MANAGER_HOST/api/resource/mapping/api-cloud")
-    echo "API-Cloud resources mapping response: $response"
+    print_response "API-Cloud resources mapping response" "$response"
     echo "API-Cloud resources mapping completed"
 }
 
@@ -202,7 +247,7 @@ map_workspace_csp_roles() {
         --header "Authorization: Bearer $MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" \
         --header 'Content-Type: application/json' \
         "$MC_IAM_MANAGER_HOST/api/workspace-roles/csp-mapping")
-    echo "Workspace-CSP role mapping response: $response"
+    print_response "Workspace-CSP role mapping response" "$response"
     echo "Workspace-CSP role mapping completed"
 }
 
@@ -210,7 +255,6 @@ map_workspace_csp_roles() {
 sync_projects() {
     echo "=== Starting Project Sync Process ==="
     echo "Target URL: $MC_IAM_MANAGER_HOST/api/setup/sync-projects"
-    echo "Access Token: ${MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN:0:20}..."
     
     # mc-infra-manager 상태 확인
     echo "Checking mc-infra-manager availability..."
@@ -219,7 +263,7 @@ sync_projects() {
     infra_body=$(echo $infra_response | sed -e 's/HTTPSTATUS\:.*//g')
     
     echo "mc-infra-manager health check - HTTP Status: $infra_http_code"
-    echo "mc-infra-manager health check - Response: $infra_body"
+    print_response "mc-infra-manager health check - Response" "$infra_body"
     
     if [ "$infra_http_code" != "200" ]; then
         echo "ERROR: mc-infra-manager is not healthy (HTTP $infra_http_code)"
@@ -238,7 +282,7 @@ sync_projects() {
     response_body=$(echo $response | sed -e 's/HTTPSTATUS\:.*//g')
     
     echo "Project sync HTTP Status: $http_code"
-    echo "Project sync Response Body: $response_body"
+    print_response "Project sync Response Body" "$response_body"
     
     # 응답 검증
     if [ $? -ne 0 ]; then
@@ -256,7 +300,7 @@ sync_projects() {
     # JSON 응답 검증
     if ! echo "$response_body" | jq . > /dev/null 2>&1; then
         echo "ERROR: Invalid JSON response from project sync API"
-        echo "Raw response: $response_body"
+        print_response "Raw response" "$response_body"
         return 1
     fi
     
@@ -264,14 +308,14 @@ sync_projects() {
     if echo "$response_body" | jq -e '.error' > /dev/null 2>&1; then
         echo "ERROR: Project sync failed with error in response"
         echo "Error details:"
-        echo "$response_body" | jq '.error'
+        print_response "Error" "$response_body"
         return 1
     fi
     
     # 성공 시 상세 정보 출력
     echo "✓ Project sync completed successfully"
     echo "Response details:"
-    echo "$response_body" | jq .
+    print_response "Response" "$response_body"
     return 0
 }
 
@@ -284,7 +328,7 @@ map_workspace_projects() {
         --header 'Content-Type: application/json' \
         --data "$json_data" \
         "$MC_IAM_MANAGER_HOST/api/workspaces/projects/mapping")
-    echo "Workspace-Project mapping response: $response"
+    print_response "Workspace-Project mapping response" "$response"
     echo "Workspace-Project mapping completed"
 }
 
@@ -320,7 +364,6 @@ while true; do
         3)
             if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ]; then
                 echo "Please login first (option 2)"
-                echo "Current token value: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
             else
                 init_predefined_roles
             fi
@@ -328,7 +371,6 @@ while true; do
         4)
             if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ]; then
                 echo "Please login first (option 2)"
-                echo "Current token value: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
             else
                 init_menu
             fi
@@ -336,7 +378,6 @@ while true; do
         4a)
             if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ]; then
                 echo "Please login first (option 2)"
-                echo "Current token value: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
             else
                 init_menu_permissions
             fi
@@ -344,7 +385,6 @@ while true; do
         5)
             if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ]; then
                 echo "Please login first (option 2)"
-                echo "Current token value: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
             else
                 init_api_resources
             fi
@@ -352,7 +392,6 @@ while true; do
         7)
             if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ]; then
                 echo "Please login first (option 2)"
-                echo "Current token value: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
             else
                 init_cloud_resources
             fi
@@ -360,7 +399,6 @@ while true; do
         8)
             if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ]; then
                 echo "Please login first (option 2)"
-                echo "Current token value: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
             else
                 map_api_cloud_resources
             fi
@@ -368,7 +406,6 @@ while true; do
         9)
             if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ]; then
                 echo "Please login first (option 2)"
-                echo "Current token value: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
             else
                 map_workspace_csp_roles
             fi

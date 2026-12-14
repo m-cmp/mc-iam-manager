@@ -140,6 +140,17 @@ func TestNormalizeTargetCspRoleName(t *testing.T) {
 	_, err := NormalizeTargetCspRoleName("  ")
 	assert.True(t, IsCspRoleRequestError(err), "빈 이름은 요청 오류 (자동 명명 없음)")
 
+	for _, name := range []string{"mciam-", " mciam- ", "\tmciam-\n"} {
+		_, err = NormalizeTargetCspRoleName(name)
+		assert.True(t, IsCspRoleRequestError(err), "%q: 실제 이름이 없으면 빈 이름과 같은 요청 오류", name)
+		assert.ErrorContains(t, err, "name after")
+	}
+	for in, want := range map[string]string{"viewer": "mciam-viewer", "mciam-viewer": "mciam-viewer", "mciam": "mciam-mciam"} {
+		got, err := NormalizeTargetCspRoleName(in)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+
 	got, err := NormalizeTargetCspRoleName(" t045-new ")
 	require.NoError(t, err)
 	assert.Equal(t, "mciam-t045-new", got)
@@ -257,6 +268,9 @@ func TestResolveTargetCspRole_InvalidInputsWriteNothing(t *testing.T) {
 	_, _, err = svc.ResolveTargetCspRole(&model.CreateCspRoleRequest{CspRoleName: "", CspType: "aws"})
 	assert.True(t, IsCspRoleRequestError(err), "빈 이름: %v", err)
 
+	_, _, err = svc.ResolveTargetCspRole(&model.CreateCspRoleRequest{CspRoleName: " mciam- ", CspType: "aws"})
+	assert.True(t, IsCspRoleRequestError(err), "접두사만: %v", err)
+
 	assert.Empty(t, api.createCalls)
 	assert.Zero(t, countCspRoles(t, svc))
 }
@@ -305,6 +319,10 @@ func TestCheckTargetCspRole_NoWrites(t *testing.T) {
 		"t045-new":            TargetCheckNotFound,
 		"mciam-platformadmin": TargetCheckProtected,
 		"":                    TargetCheckInvalid,
+		"mciam-":              TargetCheckInvalid,
+		" mciam- ":            TargetCheckInvalid,
+		"viewer":              TargetCheckNotFound,
+		"mciam-viewer":        TargetCheckNotFound,
 	}
 	for name, want := range cases {
 		got := svc.CheckTargetCspRole(model.CreateCspRoleRequest{CspRoleName: name, CspType: "aws", AuthMethod: constants.AuthMethodOIDC})

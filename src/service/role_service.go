@@ -314,6 +314,16 @@ func (s *RoleService) RemovePlatformRole(userID, roleID uint) error {
 	return s.roleRepository.RemovePlatformRole(userID, roleID)
 }
 
+// TakePlatformRole 플랫폼 역할 배정을 지우고, 지운 행을 돌려준다 (없었으면 nil)
+func (s *RoleService) TakePlatformRole(userID, roleID uint) (*model.UserPlatformRole, error) {
+	return s.roleRepository.TakePlatformRole(userID, roleID)
+}
+
+// RestorePlatformRole TakePlatformRole 로 지운 배정을 되돌린다
+func (s *RoleService) RestorePlatformRole(row *model.UserPlatformRole) error {
+	return s.roleRepository.RestorePlatformRole(row)
+}
+
 // RemoveWorkspaceRole 워크스페이스 역할 제거
 func (s *RoleService) RemoveWorkspaceRole(userID, workspaceID, roleID uint) error {
 	return s.roleRepository.RemoveWorkspaceRole(userID, workspaceID, roleID)

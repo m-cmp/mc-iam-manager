@@ -39,6 +39,8 @@ type awsPolicyAPI interface {
 	ListPolicyVersions(ctx context.Context, params *iam.ListPolicyVersionsInput, optFns ...func(*iam.Options)) (*iam.ListPolicyVersionsOutput, error)
 	DeletePolicyVersion(ctx context.Context, params *iam.DeletePolicyVersionInput, optFns ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error)
 	DeletePolicy(ctx context.Context, params *iam.DeletePolicyInput, optFns ...func(*iam.Options)) (*iam.DeletePolicyOutput, error)
+	// 정책 문서 조회 (IAM-BUG-066)
+	GetPolicyVersion(ctx context.Context, params *iam.GetPolicyVersionInput, optFns ...func(*iam.Options)) (*iam.GetPolicyVersionOutput, error)
 	// 정책 sync (IAM-BUG-061)
 	ListPolicies(ctx context.Context, params *iam.ListPoliciesInput, optFns ...func(*iam.Options)) (*iam.ListPoliciesOutput, error)
 	// CspRole 삭제 (IAM-BUG-057)
@@ -294,25 +296,30 @@ func (s *CspPolicyService) prepareBinding(roleID, policyID uint, attach bool) (*
 	return target, nil
 }
 
-// resolveBindingIdpConfig 대상 Role 에 AWS 를 쓸 관리용 자격증명의 IdP Config 를 정한다 (IAM-BUG-057).
-//  1. 소속 Config 가 활성 OIDC(role_arn 있음)이면 그것
-//  2. 소속 Config 가 SAML 이거나 없으면, 같은 CSP 계정의 활성 aws OIDC Config 가 1개일 때 그것 (계정도 모르면 전체에서 1개일 때). 대체하면 WARN
-//     소속 Config 가 비활성이면: 정리 작업(detach·CspRole 삭제)은 같은 규칙으로 대체하고,
+// managementSelectionErr 관리용 Config 선택 오류를 HTTP 오류로 바꾼다. 하나로 정할 수 없으면 400, DB 조회 실패 등은 500
+func managementSelectionErr(err error) error {
+	if IsCspRoleRequestError(err) {
+		return bindingErr(http.StatusBadRequest, "invalid_request", "%v", err)
+	}
+	return bindingErr(http.StatusInternalServerError, "db_error", "%v", err)
+}
+
+// resolveBindingIdpConfig 대상 Role 에 AWS 를 쓸 관리용 자격증명의 IdP Config 를 정한다 (IAM-BUG-057, IAM-TECH-058).
+//  1. 소속 Config 를 쓸 수 있으면 그것 (OIDC, 관리용 값이 모두 있는 SAML)
+//  2. 활성이지만 쓸 수 없으면 같은 CSP 계정의 OIDC 1개. 없으면 계정 단위 자동 선택 (계정도 모르면 전체에서 OIDC 1개). 대체하면 WARN
+//     비활성이면: 정리 작업(detach·CspRole 삭제)은 자동 선택하고,
 //     새 권한을 붙이는 작업(attach·inline 문서 반영, grant=true)은 400 이다 (관리자가 끈 연동을 우회하지 않는다)
 //  3. 그 밖에는 400 (PUT /api/roles/csp/id/:id 의 cspIdpConfigId 로 지정하도록 안내)
 func (s *CspPolicyService) resolveBindingIdpConfig(role *model.CspRole, grant bool) (*model.CspIdpConfig, error) {
-	usable := func(cfg *model.CspIdpConfig) bool {
-		return cfg != nil && cfg.IsActive && cfg.AuthMethod == model.AuthMethodOIDC && cfg.CspAccount != nil &&
-			cfg.CspAccount.CspType == "aws" && cfg.Config != nil && cfg.Config["role_arn"] != ""
-	}
 	accountID := role.CspAccountID
 	reason := "has no IdP config"
+	oidcOnly := false
 	if role.CspIdpConfigID != nil {
 		cfg, err := s.cspIdpConfigRepo.GetByID(*role.CspIdpConfigID)
 		if err != nil {
 			return nil, bindingErr(http.StatusInternalServerError, "db_error", "failed to get IdP config: %v", err)
 		}
-		if usable(cfg) {
+		if usableManagementConfig(cfg) {
 			return cfg, nil
 		}
 		if grant && cfg != nil && !cfg.IsActive {
@@ -320,32 +327,25 @@ func (s *CspPolicyService) resolveBindingIdpConfig(role *model.CspRole, grant bo
 				"the IdP config %d (%s) of CSP role %s is inactive; activate the IdP config, or set another cspIdpConfigId with PUT /api/roles/csp/id/%d",
 				cfg.ID, cfg.Name, role.Name, role.ID)
 		}
-		reason = fmt.Sprintf("IdP config %d is missing, inactive, not OIDC or has no role_arn", *role.CspIdpConfigID)
-		if cfg != nil && accountID == nil {
-			accountID = &cfg.CspAccountID
+		reason = fmt.Sprintf("IdP config %d is missing, inactive or lacks the values needed for management", *role.CspIdpConfigID)
+		if cfg != nil {
+			oidcOnly = cfg.IsActive
+			if accountID == nil {
+				accountID = &cfg.CspAccountID
+			}
 		}
 	}
 	configs, err := s.cspIdpConfigRepo.GetActiveConfigs()
 	if err != nil {
 		return nil, bindingErr(http.StatusInternalServerError, "db_error", "failed to list IdP configs: %v", err)
 	}
-	var candidates []*model.CspIdpConfig
-	for _, cfg := range configs {
-		if usable(cfg) && (accountID == nil || cfg.CspAccountID == *accountID) {
-			candidates = append(candidates, cfg)
-		}
-	}
-	scope := "in total"
-	if accountID != nil {
-		scope = fmt.Sprintf("for CSP account %d", *accountID)
-	}
-	if len(candidates) != 1 {
+	picked, err := pickManagementConfig(configs, accountID, oidcOnly)
+	if err != nil {
 		return nil, bindingErr(http.StatusBadRequest, "invalid_request",
-			"CSP role %s %s and %d active aws OIDC IdP configs were found %s; set cspIdpConfigId with PUT /api/roles/csp/id/%d first",
-			role.Name, reason, len(candidates), scope, role.ID)
+			"CSP role %s: %s; %v; set cspIdpConfigId with PUT /api/roles/csp/id/%d first", role.Name, reason, err, role.ID)
 	}
-	log.Printf("[WARN] CSP role %s %s, using the only active aws OIDC IdP config %s (id=%d)", role.Name, reason, scope, candidates[0].ID)
-	return candidates[0], nil
+	log.Printf("[WARN] CSP role %s: %s, using %s IdP config %d", role.Name, reason, picked.AuthMethod, picked.ID)
+	return picked, nil
 }
 
 // forbiddenInlineStatement Allow statement 의 Action 이 * 이거나 iam:* 이면, 또는 NotAction 을 쓰면 사유를 돌려준다.

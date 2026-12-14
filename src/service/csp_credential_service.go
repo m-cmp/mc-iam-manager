@@ -48,6 +48,17 @@ type CspCredentialService struct {
 	keycloakService     KeycloakService
 	// trustVerifier SAML provider 사전 확인 (관리용 자격증명, IAM-TECH-045 M2). nil 이면 CspRoleService
 	trustVerifier valTrustVerifier
+	// samlIssuer AWS 서비스 계정 방식 발급의 교환 (IAM-TECH-058). nil 이면 Keycloak
+	samlIssuer samlAssertionIssuer
+	// issuePairLookup 서비스 계정 방식 발급 전 Role 쌍 기록 확인. nil 이면 DB
+	issuePairLookup samlIssuePairLookup
+}
+
+func (s *CspCredentialService) pairLookup() samlIssuePairLookup {
+	if s.issuePairLookup != nil {
+		return s.issuePairLookup
+	}
+	return dbIssuePairLookup(s.db)
 }
 
 // NewCspCredentialService 새 CspCredentialService 인스턴스 생성
@@ -226,21 +237,26 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 		case model.AuthMethodSAML:
 			// === 사전 체크 게이트: DB / Keycloak / CSP 설정 상태 확인 ===
 
-			// Check 1: DB — extended_config.saml_client_id 등록 여부
-			samlClientAudience := idpArn
-			if extConfig, ok := targetCspRole.ExtendedConfig["saml_client_id"].(string); ok && extConfig != "" {
-				samlClientAudience = extConfig
-			} else {
-				return nil, samlClientIDMissingError(targetCspRole.ID, "aws")
+			// Check 1: DB — saml_client_id (CspRole extendedConfig → 소속 Config, IAM-TECH-058)
+			samlClientAudience, err := userSamlClientID(targetCspRole)
+			if err != nil {
+				return nil, err
 			}
-			log.Printf("[CSP_CREDENTIAL] Check 1 PASS: saml_client_id=%s (CspRole %d)", samlClientAudience, targetCspRole.ID)
+			log.Printf("[CSP_CREDENTIAL] Check 1 PASS: saml_client_id=%s (CspRole %d, service account=%t)", samlClientAudience, targetCspRole.ID, samlIssueByServiceAccount(targetCspRole))
+			exchangeHint := "(2) token-exchange permission에서 mciam-oidc-Client policy 연결"
+			if samlIssueByServiceAccount(targetCspRole) {
+				// 서비스 계정 방식: 그 Role 의 쌍이 Keycloak 에 반영됐는지 기록으로 먼저 확인한다
+				if err := checkIssuePairReady(targetCspRole, samlClientAudience, s.pairLookup()); err != nil {
+					return nil, err
+				}
+				exchangeHint = "(2) POST /api/setup/keycloak-saml 로 사용자용 교환 클라이언트(" + SamlExchangeClientIssue + ")·교환 policy 확인"
+			}
 
 			// Check 2: Keycloak — SAML 클라이언트 존재 확인
 			if _, err := s.keycloakService.CheckSAMLClientConfig(ctx, samlClientAudience); err != nil {
 				return nil, fmt.Errorf("[설정 누락: Keycloak] SAML 클라이언트 '%s' 확인 실패: %w. "+
-					"조치: (1) Keycloak Clients에서 '%s' SAML 클라이언트 등록 "+
-					"(2) token-exchange permission에서 mciam-oidc-Client policy 연결",
-					samlClientAudience, err, samlClientAudience)
+					"조치: (1) Keycloak Clients에서 '%s' SAML 클라이언트 등록 %s",
+					samlClientAudience, err, samlClientAudience, exchangeHint)
 			}
 			log.Printf("[CSP_CREDENTIAL] Check 2 PASS: Keycloak SAML client '%s' 확인", samlClientAudience)
 
@@ -265,7 +281,8 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 			}
 
 			// 모든 체크 통과 — SAML Assertion 발급 및 STS 호출
-			samlAssertion, err := s.keycloakService.GetSamlAssertionByServiceAccount(ctx, samlClientAudience)
+			// 서비스 계정 방식이면 사용자용 교환(실패해도 password grant 로 바꾸지 않음), 아니면 password grant
+			samlAssertion, err := issueAwsSamlAssertion(ctx, targetCspRole, samlClientAudience, s.keycloakService, s.samlIssuer)
 			if err != nil {
 				log.Printf("[CSP_CREDENTIAL] Error getting SAML assertion for AWS: %v", err)
 				return nil, fmt.Errorf("SAML Assertion 발급 실패: %w", err)
@@ -571,6 +588,24 @@ func idpConfigIDString(role *model.CspRole) string {
 	return fmt.Sprintf("%d", *role.CspIdpConfigID)
 }
 
+// ErrSAMLConfigMissing SAML 발급에 필요한 설정(saml_client_id, Keycloak SAML 클라이언트·Role mapper)이 없는 것을 확인함.
+// errors.Is 로 판별한다. Keycloak 로그인·조회·응답 오류처럼 확인하지 못한 경우에는 쓰지 않는다.
+var ErrSAMLConfigMissing = errors.New("SAML configuration is missing")
+
+// SAMLConfigMissingError 무엇이 없는지와 조치를 담는 오류. 응답에 나가므로 token·secret·외부 응답 본문을 넣지 않는다
+type SAMLConfigMissingError struct {
+	Msg string
+}
+
+func (e *SAMLConfigMissingError) Error() string { return e.Msg }
+
+// Is errors.Is(err, ErrSAMLConfigMissing)
+func (e *SAMLConfigMissingError) Is(target error) bool { return target == ErrSAMLConfigMissing }
+
+func samlConfigMissingErrorf(format string, args ...interface{}) error {
+	return &SAMLConfigMissingError{Msg: fmt.Sprintf(format, args...)}
+}
+
 // samlClientIDMissingError CspRole 에 extendedConfig.saml_client_id 가 없을 때의 설정 누락 오류.
 // SAML 클라이언트 ID 는 CspRole 에서만 읽는다(env 대체 없음). 예시 값은 AWS 만 고정값이 있다.
 func samlClientIDMissingError(cspRoleID uint, cspType string) error {
@@ -578,7 +613,7 @@ func samlClientIDMissingError(cspRoleID uint, cspType string) error {
 	if cspType == "aws" {
 		example = awsSamlClientIDExample
 	}
-	return fmt.Errorf("[설정 누락: DB] CspRole(id=%d)에 saml_client_id 미등록. "+
+	return samlConfigMissingErrorf("[설정 누락: DB] CspRole(id=%d)에 saml_client_id 미등록. "+
 		"조치: PUT /api/roles/csp/id/%d {\"extendedConfig\":{\"saml_client_id\":\"%s\"}}",
 		cspRoleID, cspRoleID, example)
 }

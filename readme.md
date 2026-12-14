@@ -21,6 +21,7 @@ This repository provides a multi-cloud IAM management framework as a subsystem o
 - [API Documentation](#api-documentation)
 - [CSP Policy Management](#csp-policy-management)
 - [Temporary Credentials and Region](#temporary-credentials-and-region)
+- [AWS SAML-only Accounts](#aws-saml-only-accounts)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -401,7 +402,7 @@ CSP policies (AWS IAM policies) are registered in IAM Manager and attached to CS
   - Editing the document of an inline policy that is already attached to more than one Role (old data)
 - Renaming: names that exist in AWS cannot be changed. `managed` (AWS managed policy ARN) and `custom` with an ARN → `400`; older `custom` rows without an ARN change only in the DB; `inline` → `409 conflict` while in use, allowed otherwise. Omitting `name` or sending the current name is not a rename.
 - Sync (`POST /api/csp-policies/sync`) imports policies of one CSP account. `policy_scope: "Local"` (default) imports only `mciam-*` customer managed policies as `custom`; `AWS` imports AWS managed policies as `managed`; `All` does both. Policies are matched by account + ARN.
-  - AWS is called with the management role of the account's only active OIDC IdP Config that has `role_arn`. If there is none or more than one, sync returns `400 invalid_request` (the message says what to fix). SAML and SECRET_KEY configs are not used.
+  - AWS is called with a management IdP Config chosen as in [AWS SAML-only Accounts](#aws-saml-only-accounts): the only active OIDC IdP Config with `role_arn`, or, when there is no such OIDC config, the only active SAML IdP Config with all management values. Otherwise sync returns `400 invalid_request` (the message says what to fix). SECRET_KEY configs are not used.
 
 ### API Reference
 
@@ -414,7 +415,7 @@ Request and response fields are snake_case, except the attach / detach response 
 | Create | `POST /api/csp-policies` | `{name, csp_account_id, policy_type, policy_arn?, policy_doc?, description?}` | `201 CspPolicy` |
 | Update | `PUT /api/csp-policies/id/{policyId}` | `{name?, policy_arn?, policy_doc?, description?}` (changed fields only) | `200` `CspPolicy` fields + `bindingResults[]` + `warnings[]` |
 | Delete | `DELETE /api/csp-policies/id/{policyId}` | - | `204` |
-| Document | `GET /api/csp-policies/id/{policyId}/document` | - | Document stored in the DB. For `managed` / `custom` without a stored document, read from AWS as `{document: "<URL-encoded JSON>"}` |
+| Document | `GET /api/csp-policies/id/{policyId}/document` | - | Document stored in the DB. For `managed` / `custom` without a stored document, read from AWS and returned as policy JSON in the same format (no `document` wrapper, not saved). Reading from AWS uses the IdP Config of the CSP Roles the policy is attached to, or the account rule of sync when that does not decide it (`400` when it cannot be decided) |
 | Role policies | `GET /api/csp-policies/role/{roleId}` | - | `CspPolicy` fields + `aws_status` (`applied` / `failed` / `detach_failed` / empty) + `last_error` + `applied_at` |
 | Attach | `POST /api/csp-policies/attach` | `{csp_role_id, csp_policy_id}` (numbers) | `200 {result: applied\|failed, cspRoleId, cspPolicyId, awsStatus, errorCode?, message, warnings[]}` |
 | Detach | `POST /api/csp-policies/detach` | `{csp_role_id, csp_policy_id}` | `200 {result: detached\|detach_failed, ...}` |
@@ -525,6 +526,71 @@ SELECT id, name, csp_type, account_info FROM mcmp_csp_accounts
  WHERE coalesce(account_info->>'region', '') = '';
 ```
 
+## AWS SAML-only Accounts
+
+An AWS account can be managed and used with SAML IdP Configs only (no OIDC IdP Config). IAM Manager then uses two Keycloak service accounts instead of the platform administrator's password:
+
+| Purpose | Exchange client (service account) | SAML client | IdP Config key |
+|---|---|---|---|
+| Management (create roles, attach policies, trust policies, policy sync) | `mciam-saml-mgmt` | `https://signin.aws.amazon.com/saml` | `management_saml_client_id` |
+| User temporary credentials | `mciam-saml-issue` | `urn:amazon:webservices` | `saml_client_id` |
+
+The two client keys never replace each other, and the same client cannot be used for both. Each call gets a token, exchanges it for a SAML assertion and logs out; assertions are not cached, logged or stored.
+
+### Which IdP Config Is Used
+
+- Management uses a SAML IdP Config only when it is active and has `role_arn`, `saml_provider_arn` and `management_saml_client_id`. If any of them is missing, the account's single active OIDC IdP Config is used instead. If the SAML call fails, IAM Manager does not fall back to OIDC.
+- Work on one CSP Role uses the IdP Config of that Role. Reading or updating a policy document uses the IdP Config of the Roles the policy is attached to. When that does not decide it, the account rule applies: one OIDC config, otherwise one complete SAML config, otherwise `400`.
+- Updating a document is `400` when one of the related Roles has an inactive IdP Config or an IdP Config of another account.
+- A mapped CSP Role cannot be moved to an IdP Config of another auth method (`400`). Unmap it first.
+
+### Setup Order
+
+1. In AWS, register the Keycloak realm SAML metadata as a SAML identity provider, and create the management role. The management role trusts only that provider (`SAML:aud` = `https://signin.aws.amazon.com/saml`) and has only the permissions IAM Manager needs on the roles and policies it manages.
+2. Create the SAML IdP Config with `role_arn` (management role), `saml_provider_arn` and `management_saml_client_id`.
+3. Run `POST /api/setup/keycloak-saml` with `{"cspIdpConfigId": <id>}` (platform administrator). It creates only what is missing: both exchange clients, both SAML clients, their token-exchange policies and the management role pair. Existing settings are never changed; differences are returned as `needs_attention`. Run it again after fixing anything.
+4. Check `GET /api/csp-accounts/id/{accountId}/readiness`. The connection test (stage 4) also tests SAML IdP Configs with all management values.
+5. To issue user credentials with the service account, set `saml_client_id` in the IdP Config (see the next section for existing installations), then create or map the target CSP Roles.
+
+When Keycloak admin event details ("Include representation") are on, client secrets can be stored in the admin events. The setup API reports this (`adminEventDetails`) but does not change it.
+
+### User Credentials
+
+- When the IdP Config of a CSP Role has `saml_client_id`, AWS temporary credentials are issued with `mciam-saml-issue`. Without it, the platform administrator password grant is used as before.
+- The SAML client is `extendedConfig.saml_client_id` of the CSP Role, otherwise `saml_client_id` of its IdP Config. Environment variables are not used.
+- Each target role needs a role pair (`RoleARN,ProviderARN`) as a client role of the user SAML client, assigned to the `mciam-saml-issue` service account. IAM Manager adds it when the role is mapped, updates it when the role ARN or SAML client changes, and removes it when the CSP Role is deleted. Unmapping does not remove it.
+- If the pair is missing or failed, issuing returns `400` with the next step. If the exchange fails, the password grant is not used instead.
+- Responses of mapping (`POST /api/roles/csp-roles`, Master Role `cspRoles`), CSP Role update and IdP Config save include `samlPair` / `samlPairs` and `warnings` when a pair was handled. Keycloak failures do not undo the save.
+- `POST /api/setup/keycloak-saml/role-pairs/sync` computes the pairs that must exist from the mappings and CSP Roles and fixes Keycloak. `dryRun` is `true` by default and returns what would be created, repaired or removed and why. Only pairs that IAM Manager created or assigned are removed; pairs created by an administrator, hard-coded mappers and management pairs are kept.
+- The role session name changes from the platform administrator's user name to `service-account-mciam-saml-issue`, and the SAML NameID becomes the service account's value. Update CloudTrail searches, alerts and trust policy conditions such as `SAML:sub` that depend on them.
+
+### User Exchange Policy
+
+The token-exchange permission of the user SAML client should have one client policy (logic POSITIVE) that only this permission uses and that allows `mciam-saml-issue` (and the existing OIDC client if the password grant must keep working). The setup API checks this and, when it differs, returns `guidance` without changing the policy:
+
+- **Case A** — the policy is used only by this permission: send the policy's full current value with `mciam-saml-issue` added to `clients`. Sending only some fields removes values such as the description.
+- **Case B** — another permission uses the same policy: adding the client there would allow the exchange to that client too. Create a new client policy for this permission, then replace the permission's policy list with only the new policy **in one PUT** of the full permission value. If the new policy is attached next to the old one, the new client is refused until the old one is removed (UNANIMOUS).
+- Run the setup API again and check that the item is unchanged.
+
+### Switching an Existing Installation
+
+1. Run the setup API and fix the user exchange policy (case A or B) until it is unchanged.
+2. Set `saml_client_id` in the SAML IdP Config. Saving it creates the role pairs of the CSP Roles mapped to that config and returns them in `samlPairs`. If an item failed, fix the cause and run `POST /api/setup/keycloak-saml/role-pairs/sync` with `{"dryRun": false}`.
+3. Issue a credential and check the session name in CloudTrail.
+
+Between saving the value and creating the pairs (within the same request), or after a Keycloak failure until the sync, issuing with those roles can return `400`. Removing `saml_client_id` returns to the password grant and keeps the pairs.
+
+### Remaining Management Pairs
+
+If the setup API reports that a management pair was not registered or that an earlier pair remains, the pair may still exist in Keycloak. Check the client roles of the management SAML client and the roles of the `mciam-saml-mgmt` service account, and remove them yourself if they are not needed.
+
+### Limits
+
+- Role pair changes are ordered only within one IAM Manager process. With several instances changing the same CSP Role at the same time, run the sync afterwards.
+- One service account can hold up to 100 role pairs, and a pair can be up to 255 characters.
+- Other CSPs (GCP, Alibaba, Tencent) still use the password grant for SAML.
+- Right after a target role is created in AWS, issuing with it can fail with `403` for a few seconds until the AWS IAM change propagates. Retry after a short wait.
+
 ## Troubleshooting
 
 ### `mc-iam-manager` Stays Unhealthy After Install
@@ -545,11 +611,16 @@ docker rm mc-iam-manager-post-initial 2>/dev/null
 docker compose up -d mc-iam-manager-post-initial
 docker logs -f mc-iam-manager-post-initial
 # Each of the 8 setup steps should finish with ✓
+# (Step 1 is skipped if the platform admin already exists)
 
 # 3. Verify
 curl -s http://localhost:${MC_IAM_MANAGER_PORT}/readyz | jq .
 # Expected: "status": "healthy"
 ```
+
+- If Step 2 fails with HTTP 401, check `MC_IAM_MANAGER_PLATFORMADMIN_ID` / `_PASSWORD`. Changing `.env` does not change an existing user's password.
+- If the first run stopped partway through Step 1, the predefined Keycloak realm roles and the default company may be missing. A re-run does not create them.
+- On a system already in use, a re-run resets the Keycloak redirect URIs (Step 7) and moves all projects to the first workspace (Step 8).
 
 > The post-init container is idempotent — it is safe to re-run.
 

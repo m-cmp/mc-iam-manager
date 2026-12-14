@@ -22,6 +22,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		&model.CspPolicy{},
 		&model.CspRolePolicyMapping{},
 		&model.CspRole{},
+		&model.CspSamlRolePair{}, // CspRole 삭제가 사용자용 Role 쌍을 정리한다 (IAM-TECH-058)
 	)
 	require.NoError(t, err)
 

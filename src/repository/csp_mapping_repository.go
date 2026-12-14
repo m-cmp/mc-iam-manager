@@ -147,6 +147,29 @@ func (r *CspMappingRepository) DeleteCspRoleMappingByCspIDAndPermissionID(cspID,
 	return r.db.Where("csp_id = ? AND permission_id = ?", cspID, permissionID).Delete(&model.RoleMasterCspRoleMapping{}).Error
 }
 
+// AuthMethodsByCspRoleIDs CSP Role 별 매핑의 인증 방식 (중복 제외)
+func (r *CspMappingRepository) AuthMethodsByCspRoleIDs(cspRoleIDs []uint) (map[uint][]string, error) {
+	methods := make(map[uint][]string, len(cspRoleIDs))
+	if len(cspRoleIDs) == 0 {
+		return methods, nil
+	}
+	var rows []struct {
+		CspRoleID  uint
+		AuthMethod string
+	}
+	if err := r.db.Model(&model.RoleMasterCspRoleMapping{}).
+		Distinct("csp_role_id", "auth_method").
+		Where("csp_role_id IN ?", cspRoleIDs).
+		Order("csp_role_id, auth_method").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		methods[row.CspRoleID] = append(methods[row.CspRoleID], row.AuthMethod)
+	}
+	return methods, nil
+}
+
 // CountMappingsByCspRoleIDs CspRole 별로 매핑된 플랫폼 역할 수를 반환한다 (매핑 없는 ID 는 키 없음).
 func (r *CspMappingRepository) CountMappingsByCspRoleIDs(cspRoleIDs []uint) (map[uint]int, error) {
 	counts := make(map[uint]int, len(cspRoleIDs))

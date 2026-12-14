@@ -12,6 +12,7 @@ import (
 
 func newTestCspRoleService(t *testing.T) *CspRoleService {
 	db := setupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.RoleMasterCspRoleMapping{}))
 	return NewCspRoleService(db, &mockKeycloakService{})
 }
 

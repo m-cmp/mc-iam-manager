@@ -25,6 +25,7 @@ type RoleHandler struct {
 	cspRoleService  *service.CspRoleService
 	// cspPolicyService CspRole 삭제(정책 해제·AWS Role 삭제)에 쓴다 (IAM-BUG-057)
 	cspPolicyService *service.CspPolicyService
+	samlPairs        *service.SamlPairService
 }
 
 // NewRoleHandler create new RoleHandler instance
@@ -36,6 +37,7 @@ func NewRoleHandler(db *gorm.DB) *RoleHandler {
 	cspRoleService := service.NewCspRoleService(db, keycloakService)
 	cspPolicyService := service.NewCspPolicyService(db, service.NewCspIdpConfigService(db, keycloakService))
 	return &RoleHandler{
+		samlPairs:        service.NewSamlPairService(db),
 		roleService:      roleService,
 		userService:      userService,
 		keycloakService:  keycloakService,
@@ -852,7 +854,8 @@ func (h *RoleHandler) CreateWorkspaceRole(c echo.Context) error {
 }
 
 // @Summary Create csp role
-// @Description Create a new csp role
+// @Description Create a new csp role. cspRoleName is required: surrounding spaces are removed, and "mciam-" is added unless the name already starts with it.
+// @Description For aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.
 // @Tags roles
 // @Accept json
 // @Produce json
@@ -888,6 +891,7 @@ func (h *RoleHandler) CreateCspRole(c echo.Context) error {
 // @Summary Update CSP role
 // @Description CspRole(mcmp_role_csp_roles) 레코드를 수정합니다. Name/Description/ExtendedConfig를 반영합니다.
 // @Description AWS의 경우 클라우드 측 리소스는 건드리지 않고 DB만 갱신합니다(SAML saml_client_id 등 설정용).
+// @Description extendedConfig.saml_client_id must not be the management SAML client (400). For a mapped AWS SAML role whose IdP config has saml_client_id, the user role pair is synced in Keycloak after the update; the response then also has samlPair and warnings.
 // @Tags roles
 // @Accept json
 // @Produce json
@@ -920,7 +924,14 @@ func (h *RoleHandler) UpdateCspRole(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
-
+	// ARN·SAML 클라이언트가 바뀌었을 수 있으므로 사용자용 Role 쌍을 다시 맞춘다 (매핑이나 기록이 있을 때만, IAM-TECH-058)
+	if pair, warnings := h.syncSamlPair(roleIDInt); pair != nil || len(warnings) > 0 {
+		return c.JSON(http.StatusOK, struct {
+			*model.CspRole
+			SamlPair *model.SamlPairOutcome `json:"samlPair,omitempty"`
+			Warnings []string               `json:"warnings"`
+		}{updatedRole, pair, nonNilStrings(warnings)})
+	}
 	return c.JSON(http.StatusOK, updatedRole)
 }
 
@@ -1453,6 +1464,7 @@ func (h *RoleHandler) DeleteWorkspaceRole(c echo.Context) error {
 // @Description 3) Roles that IAM created in AWS (origin=created): if the AWS role has policies or instance profiles that IAM did not attach, 409 conflict with unmanagedAttachedPolicies, unmanagedInlinePolicies and instanceProfiles, and nothing is changed. Otherwise the AWS role is deleted (already deleted in AWS is fine). A missing list permission returns 502 csp_error with the permission name.
 // @Description 4) Roles that already existed in AWS (origin=registered or empty): the AWS role is kept and only the IAM registration is removed.
 // @Description 5) Role master mappings, policy mappings and the CSP role row are deleted in one transaction: 204.
+// @Description 6) The user SAML role pairs of the role are removed from Keycloak right before the AWS deletion. If that cleanup fails, the deletion continues and the response is 200 with result deleted and warnings. If the deletion fails afterwards, the error body has warnings: SAML issuance with this role fails until it is deleted again or POST /api/setup/keycloak-saml/role-pairs/sync restores the pair.
 // @Description 400 when the IdP config needed for AWS calls cannot be determined (set cspIdpConfigId with PUT /api/roles/csp/id/{roleId}).
 // @Tags roles
 // @Accept json
@@ -1882,23 +1894,32 @@ func (h *RoleHandler) RemovePlatformRole(c echo.Context) error {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "해당 역할을 찾을 수 없습니다"})
 	}
 
-	// DB에서 역할 제거
-	if err := h.roleService.RemovePlatformRole(userID, roleID); err != nil {
+	// kc_id 가 없으면 Keycloak 에서 회수됐는지 확인할 수 없으므로, 아무것도 바꾸기 전에 거절한다
+	if strings.TrimSpace(user.KcId) == "" {
+		log.Printf("[ERROR] RemovePlatformRole: user %d has no kc_id, nothing was changed", userID)
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "사용자의 kc_id 가 비어 있어 Keycloak 역할이 회수됐는지 확인할 수 없습니다. 아무것도 바꾸지 않았습니다. 사용자와 Keycloak 계정의 연결(kc_id)을 확인한 뒤 다시 시도하세요"})
+	}
+
+	// DB에서 역할 제거 (실패하면 Keycloak 을 바꾸지 않는다). 되돌릴 수 있게 지운 행을 받아 둔다
+	removed, err := h.roleService.TakePlatformRole(userID, roleID)
+	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("플랫폼 역할 제거 실패: %v", err)})
 	}
 
-	// Keycloak에서 역할 제거 (KC 유저가 없는 경우 404는 무시 — DB는 이미 정리됨)
-	if err := h.keycloakService.RemoveRealmRoleFromUser(c.Request().Context(), user.KcId, role.Name); err != nil {
-		if strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "User not found") {
-			log.Printf("[WARN] RemovePlatformRole: KC user not found (%s), skipping KC removal", user.KcId)
-		} else {
-			log.Printf("Failed to remove realm role from user: %v", err)
-			// DB 롤백을 위해 역할 재할당
-			if rollbackErr := h.roleService.AssignPlatformRole(userID, roleID); rollbackErr != nil {
-				log.Printf("Failed to rollback platform role removal: %v", rollbackErr)
+	// Keycloak에서 역할 제거. DB 배정이 없었어도 Keycloak 에는 남아 있을 수 있으므로 시도한다.
+	// 사용자가 없는 것을 확인했을 때만 건너뛴다 (오류 문자열로 판단하지 않는다)
+	if err := h.keycloakService.RemoveRealmRoleFromUser(c.Request().Context(), user.KcId, role.Name); errors.Is(err, service.ErrKeycloakUserNotFound) {
+		log.Printf("[WARN] RemovePlatformRole: KC user not found (%s), skipping KC removal", user.KcId)
+	} else if err != nil {
+		log.Printf("Failed to remove realm role from user: %v", err)
+		// 원래 있던 배정만 되돌린다 (없던 배정을 만들지 않는다)
+		if removed != nil {
+			if rollbackErr := h.roleService.RestorePlatformRole(removed); rollbackErr != nil {
+				log.Printf("[ERROR] RemovePlatformRole: rollback failed (user %d, role %d): the role was removed from the DB but may remain in Keycloak: %v", userID, roleID, rollbackErr)
+				return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Keycloak 역할 제거에 실패했고 DB 배정도 되돌리지 못했습니다. DB 에서는 제거됐지만 Keycloak 에는 역할이 남아 있을 수 있으니 확인하세요"})
 			}
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("키클로크 역할 제거 실패: %v", err)})
 		}
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("키클로크 역할 제거 실패: %v", err)})
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "플랫폼 역할이 성공적으로 제거되었습니다"})
@@ -2091,6 +2112,7 @@ func (h *RoleHandler) RemoveWorkspaceRole(c echo.Context) error {
 
 // @Summary Create role-CSP role mapping
 // @Description Create a new mapping between role and CSP role
+// @Description For an AWS SAML CSP role whose IdP config has saml_client_id, the user role pair is also added to Keycloak. The mapping is saved even if Keycloak fails; the body then has samlPair (status applied | failed) and warnings.
 // @Tags roles
 // @Accept json
 // @Produce json
@@ -2188,7 +2210,12 @@ func (h *RoleHandler) AddCspRoleMappings(c echo.Context) error {
 	}
 
 	log.Printf("Master 역할-CSP 역할 매핑 생성 성공 - ID: %d", roleIDInt)
-	return c.JSON(http.StatusCreated, map[string]string{"message": "Master 역할-CSP 역할 매핑 생성 성공"})
+	body := map[string]interface{}{"message": "Master 역할-CSP 역할 매핑 생성 성공"}
+	// 서비스 계정 방식의 SAML Role 이면 사용자용 Role 쌍을 반영한다. 실패해도 매핑은 성공이고 samlPair·warnings 로 알린다 (IAM-TECH-058)
+	if pair, warnings := h.syncSamlPair(cspRole.ID); pair != nil || len(warnings) > 0 {
+		body["samlPair"], body["warnings"] = pair, nonNilStrings(warnings)
+	}
+	return c.JSON(http.StatusCreated, body)
 }
 
 // @Summary Delete workspace role-CSP role mapping
@@ -2299,7 +2326,8 @@ func (h *RoleHandler) GetCspRoleMappings(c echo.Context) error {
 }
 
 // @Summary Create multiple csp roles
-// @Description Create multiple new csp roles
+// @Description Create multiple new csp roles. The name rules are the same as for POST /api/roles/csp. All names are checked first: if any name is invalid, 400 is returned and none of the items are processed.
+// @Description Other errors stop at the failing item; items processed before it are kept.
 // @Tags roles
 // @Accept json
 // @Produce json

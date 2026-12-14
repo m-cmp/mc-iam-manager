@@ -8,6 +8,7 @@ import (
 	"github.com/m-cmp/mc-iam-manager/model"
 	"github.com/m-cmp/mc-iam-manager/util"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // RoleRepository 역할 관리 레포지토리
@@ -328,6 +329,24 @@ func (r *RoleRepository) AssignPlatformRole(userID, roleID uint) error {
 func (r *RoleRepository) RemovePlatformRole(userID, roleID uint) error {
 	return r.db.Where("user_id = ? AND role_id = ?", userID, roleID).
 		Delete(&model.UserPlatformRole{}).Error
+}
+
+// TakePlatformRole 플랫폼 역할 배정을 지우고, 지운 행을 그대로 돌려준다 (없었으면 nil).
+// 조회와 삭제를 나누지 않고 한 문장으로 처리해, 그 사이의 다른 요청 때문에 되돌릴 값이 달라지지 않게 한다
+func (r *RoleRepository) TakePlatformRole(userID, roleID uint) (*model.UserPlatformRole, error) {
+	var removed []model.UserPlatformRole
+	if err := r.db.Clauses(clause.Returning{}).Where("user_id = ? AND role_id = ?", userID, roleID).Delete(&removed).Error; err != nil {
+		return nil, err
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	return &removed[0], nil
+}
+
+// RestorePlatformRole 지운 배정을 생성 시각까지 그대로 되돌린다. 그 사이 새 배정이 생겼으면 덮어쓰지 않는다
+func (r *RoleRepository) RestorePlatformRole(row *model.UserPlatformRole) error {
+	return r.db.Omit(clause.Associations).Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error
 }
 
 // AssignWorkspaceRole 워크스페이스 역할 할당
