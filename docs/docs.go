@@ -10083,6 +10083,133 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/setup/keycloak-session": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the token and session lifetimes (seconds) of the IAM realm. clientSessionIdleTimeout and clientSessionMaxLifespan are 0 when they follow the SSO session values. warnings lists settings that make refresh tokens expire earlier than expected.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "setup"
+                ],
+                "summary": "Get Keycloak session lifetimes",
+                "operationId": "getKeycloakSession",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.KeycloakSessionResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "502": {
+                        "description": "Keycloak call failed (keycloak_error)",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Changes only ssoSessionIdleTimeout (seconds) of the IAM realm; any other field is rejected with 400. The value must be longer than accessTokenLifespan and not longer than ssoSessionMaxLifespan.\nIt applies to every user of the realm from the next login or refresh; tokens issued before keep their expiry. changed is false when the value was already set. Each change is written to the server log with the user who made it.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "setup"
+                ],
+                "summary": "Change the Keycloak SSO Session Idle",
+                "operationId": "updateKeycloakSession",
+                "parameters": [
+                    {
+                        "description": "ssoSessionIdleTimeout (seconds)",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.UpdateKeycloakSessionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.UpdateKeycloakSessionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid_request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "502": {
+                        "description": "Keycloak call failed or the change could not be confirmed (keycloak_error)",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/setup/migrate-kc-group-identifiers": {
             "post": {
                 "security": [
@@ -15741,6 +15868,38 @@ const docTemplate = `{
                 }
             }
         },
+        "model.KeycloakSessionResponse": {
+            "type": "object",
+            "properties": {
+                "accessTokenLifespan": {
+                    "type": "integer",
+                    "example": 1800
+                },
+                "clientSessionIdleTimeout": {
+                    "description": "0 이면 SSO Session 값을 따른다",
+                    "type": "integer",
+                    "example": 0
+                },
+                "clientSessionMaxLifespan": {
+                    "type": "integer",
+                    "example": 0
+                },
+                "ssoSessionIdleTimeout": {
+                    "type": "integer",
+                    "example": 3600
+                },
+                "ssoSessionMaxLifespan": {
+                    "type": "integer",
+                    "example": 36000
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "model.MciamPermission": {
             "type": "object",
             "properties": {
@@ -17073,6 +17232,57 @@ const docTemplate = `{
                 }
             }
         },
+        "model.UpdateKeycloakSessionRequest": {
+            "type": "object",
+            "required": [
+                "ssoSessionIdleTimeout"
+            ],
+            "properties": {
+                "ssoSessionIdleTimeout": {
+                    "type": "integer",
+                    "example": 3600
+                }
+            }
+        },
+        "model.UpdateKeycloakSessionResponse": {
+            "type": "object",
+            "properties": {
+                "accessTokenLifespan": {
+                    "type": "integer",
+                    "example": 1800
+                },
+                "changed": {
+                    "type": "boolean"
+                },
+                "clientSessionIdleTimeout": {
+                    "description": "0 이면 SSO Session 값을 따른다",
+                    "type": "integer",
+                    "example": 0
+                },
+                "clientSessionMaxLifespan": {
+                    "type": "integer",
+                    "example": 0
+                },
+                "previousSsoSessionIdleTimeout": {
+                    "type": "integer",
+                    "example": 1800
+                },
+                "ssoSessionIdleTimeout": {
+                    "type": "integer",
+                    "example": 3600
+                },
+                "ssoSessionMaxLifespan": {
+                    "type": "integer",
+                    "example": 36000
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "model.UpdateOrganizationRequest": {
             "type": "object",
             "properties": {
@@ -17458,7 +17668,7 @@ const docTemplate = `{
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
 var SwaggerInfo = &swag.Spec{
-	Version:          "0.7.4",
+	Version:          "0.7.5",
 	Host:             "",
 	BasePath:         "/",
 	Schemes:          []string{},

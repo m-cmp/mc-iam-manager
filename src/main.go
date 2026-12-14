@@ -34,7 +34,7 @@ import (
 )
 
 // @title MC IAM Manager API
-// @version 0.7.4
+// @version 0.7.5
 // @description MC IAM Manager API Documentation
 // @BasePath /
 // @securityDefinitions.apikey BearerAuth
@@ -138,6 +138,7 @@ func main() {
 	cspAccountHandler := handler.NewCspAccountHandler(db)
 	cspIdpConfigHandler := handler.NewCspIdpConfigHandler(db)
 	keycloakSamlSetupHandler := handler.NewKeycloakSamlSetupHandler(db)
+	keycloakSessionHandler := handler.NewKeycloakSessionHandler()
 	cspPolicyHandler := handler.NewCspPolicyHandler(db)
 	cspIAMHandler := handler.NewCspIAMHandler(db)
 	cspTargetRoleHandler := handler.NewCspTargetRoleHandler(db)
@@ -236,6 +237,8 @@ func main() {
 		setup.POST("/initial-organizations", organizationHandler.SetupInitialOrganizations, middleware.PlatformAdminMiddleware)
 		setup.POST("/keycloak-saml", keycloakSamlSetupHandler.SetupKeycloakSaml, middleware.PlatformAdminMiddleware)
 		setup.POST("/keycloak-saml/role-pairs/sync", keycloakSamlSetupHandler.SyncSamlRolePairs, middleware.PlatformAdminMiddleware)
+		setup.GET("/keycloak-session", keycloakSessionHandler.GetKeycloakSession, middleware.PlatformAdminMiddleware)
+		setup.PUT("/keycloak-session", keycloakSessionHandler.UpdateKeycloakSession, middleware.PlatformAdminMiddleware)
 		setup.POST("/migrate-kc-group-identifiers", organizationHandler.MigrateKeycloakGroupIdentifiers, middleware.PlatformAdminMiddleware)
 	}
 

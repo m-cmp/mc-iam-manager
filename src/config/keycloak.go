@@ -57,6 +57,35 @@ func AccessTokenLifespanSec() int {
 	return seconds
 }
 
+const (
+	defaultSsoSessionIdleTimeoutSec = 3600
+	// keycloakDefaultSsoSessionMaxSec Keycloak 의 SSO Session Max 기본값(10시간). 이 값은 설정하지 않고 그대로 쓴다
+	keycloakDefaultSsoSessionMaxSec = 36000
+)
+
+// SsoSessionIdleTimeoutSec returns the realm SSO Session Idle (seconds) and whether it was set explicitly.
+// A refresh token expires at min(SSO Session Idle, remaining SSO Session Max), so this must be longer than
+// the access token TTL. If they are equal, both tokens expire together and an expired access token cannot be refreshed.
+// Default: 3600, or twice the access token TTL when that is longer (up to the SSO Session Max default).
+func SsoSessionIdleTimeoutSec() (seconds int, explicit bool) {
+	accessSec := AccessTokenLifespanSec()
+	def := min(max(defaultSsoSessionIdleTimeoutSec, 2*accessSec), keycloakDefaultSsoSessionMaxSec)
+
+	raw := os.Getenv("MC_IAM_MANAGER_SSO_SESSION_IDLE_TIMEOUT")
+	if raw == "" {
+		return def, false
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 300 {
+		log.Printf("[WARN] invalid MC_IAM_MANAGER_SSO_SESSION_IDLE_TIMEOUT=%q, using default %d", raw, def)
+		return def, false
+	}
+	if seconds <= accessSec {
+		log.Printf("[WARN] MC_IAM_MANAGER_SSO_SESSION_IDLE_TIMEOUT=%d is not longer than the access token lifespan (%d): expired access tokens cannot be refreshed", seconds, accessSec)
+	}
+	return seconds, true
+}
+
 // InitKeycloak Keycloak 초기화
 func InitKeycloak() error {
 	host := os.Getenv("MC_IAM_MANAGER_KEYCLOAK_HOST")

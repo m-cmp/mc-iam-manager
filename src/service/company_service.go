@@ -186,10 +186,12 @@ func (s *CompanyService) ensureRealm(realmName string) error {
 
 	enabled := true
 	lifespanSec := config.AccessTokenLifespanSec()
+	ssoIdleSec, _ := config.SsoSessionIdleTimeoutSec()
 	_, err = config.KC.Client.CreateRealm(context.Background(), adminToken.AccessToken, gocloak.RealmRepresentation{
-		Realm:               &realmName,
-		Enabled:             &enabled,
-		AccessTokenLifespan: gocloak.IntP(lifespanSec),
+		Realm:                 &realmName,
+		Enabled:               &enabled,
+		AccessTokenLifespan:   gocloak.IntP(lifespanSec),
+		SsoSessionIdleTimeout: gocloak.IntP(ssoIdleSec),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create realm '%s': %w", realmName, err)
