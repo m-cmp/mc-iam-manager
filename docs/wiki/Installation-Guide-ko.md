@@ -138,7 +138,7 @@ flowchart TD
 3. [`conf/mc-iam-manager/0_preset_prod.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_prod.sh)를 실행해 `nginx.template.conf`로부터 HTTPS `nginx.conf`를 생성합니다. 이 단계에는 알려진 이슈 2의 우회 조치가 필요합니다.
 4. nginx를 재시작합니다.
 
-인증서 갱신은 수동입니다. [인증서](Certificates-ko#갱신)를 참고하세요.
+인증서는 cron으로 자동 갱신됩니다. [인증서](Certificates-ko#갱신)를 참고하세요.
 
 ## 실행되는 구성 요소
 

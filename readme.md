@@ -93,7 +93,7 @@ Log in with `MC_IAM_MANAGER_PLATFORMADMIN_ID` / `MC_IAM_MANAGER_PLATFORMADMIN_PA
 | Post-install initialization | [Initial Setup](https://github.com/m-cmp/mc-iam-manager/wiki/Initial-Setup) |
 | Menus and role permissions, backup and restore | [Menu and Role Permission](https://github.com/m-cmp/mc-iam-manager/wiki/Menu-and-Role-Permission) |
 | Framework API registry and permissions | [MCMP API Permissions](https://github.com/m-cmp/mc-iam-manager/wiki/MCMP-API-Permissions) |
-| CSP accounts, IdP and temporary credentials | [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) |
+| CSP accounts, IdP and temporary credentials | [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) · [CSP Policy Management](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Policy-Management) · [AWS SAML-only Accounts](https://github.com/m-cmp/mc-iam-manager/wiki/AWS-SAML-Only-Accounts) |
 | Organizations, groups and company | [Organizations, Groups and Company](https://github.com/m-cmp/mc-iam-manager/wiki/Organizations-Groups-Company) |
 | REST API and Swagger | [API Reference](https://github.com/m-cmp/mc-iam-manager/wiki/API-Reference) |
 | Validating IAM tokens in other services | [Token Validation for Services](https://github.com/m-cmp/mc-iam-manager/wiki/Token-Validation-for-Services) · [`iamtokenvalidator`](iamtokenvalidator/README.md) |

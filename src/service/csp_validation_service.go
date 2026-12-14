@@ -2,9 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 
 	"github.com/m-cmp/mc-iam-manager/model"
@@ -15,7 +15,8 @@ import (
 
 // valUserRepo 테스트 주입을 위한 UserRepository 인터페이스
 type valUserRepo interface {
-	FindUserRoleInWorkspace(userID, workspaceID uint) (*model.UserWorkspaceRole, error)
+	// 발급(CspCredentialService)과 같은 역할 결정 (직접 배정 우선, 없으면 그룹 역할)
+	FindEffectiveUserRoleInWorkspace(userID, workspaceID uint) (*model.EffectiveWorkspaceRole, error)
 }
 
 // valMappingRepo 테스트 주입을 위한 CspMappingRepository 인터페이스
@@ -33,6 +34,51 @@ type CspValidationService struct {
 	keycloakService     KeycloakService
 	awsCredService      AwsCredentialService
 	gcpCredServiceIface GcpCredentialService // 테스트 주입용 (nil이면 NewGcpCredentialService() 사용)
+	// trustVerifier AWS provider·신뢰 정책 단계를 관리용 자격증명으로 확인한다 (IAM-BUG-045, IAM-TECH-045 M2). nil 이면 CspRoleService
+	trustVerifier valTrustVerifier
+	// samlIssuer·issuePairLookup AWS 서비스 계정 방식 발급과 같은 경로로 진단한다 (IAM-TECH-058). nil 이면 Keycloak·DB
+	samlIssuer      samlAssertionIssuer
+	issuePairLookup samlIssuePairLookup
+}
+
+// valTrustVerifier 진단 API 의 AWS provider·신뢰 정책 단계 (CspRoleService 가 만족한다, 테스트는 mock)
+type valTrustVerifier interface {
+	VerifyTargetProvider(ctx context.Context, role *model.CspRole, method string) (string, error)
+	VerifyTargetTrustPolicy(ctx context.Context, role *model.CspRole, methods ...string) *model.TrustPolicyCheck
+}
+
+func (s *CspValidationService) resolveTrustVerifier() valTrustVerifier {
+	if s.trustVerifier != nil {
+		return s.trustVerifier
+	}
+	return NewCspRoleService(s.db, s.keycloakService)
+}
+
+// trustStepResult 신뢰 정책 판정을 진단 단계 결과로 바꾼다 (ok 만 통과)
+func trustStepResult(res *model.TrustPolicyCheck) (string, error) {
+	if res == nil {
+		return "", fmt.Errorf("trust policy check returned no result")
+	}
+	var parts []string
+	for _, st := range res.Statements {
+		if st.Status == model.TrustPolicyOK {
+			parts = append(parts, fmt.Sprintf("%s trusts %s (%s, %s=%s)", st.AuthMethod, st.ExpectedFederated, st.ExpectedAction, st.ExpectedAudKey, st.ExpectedAud))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %s: %s", st.AuthMethod, st.Status, st.Message))
+		}
+	}
+	if res.Message != "" {
+		parts = append(parts, res.Message)
+	}
+	if len(res.Extra) > 0 {
+		parts = append(parts, "other statements: "+strings.Join(res.Extra, " | "))
+	}
+	parts = append(parts, res.Warnings...)
+	detail := fmt.Sprintf("role %s trust policy %s — %s", res.RoleName, res.Status, strings.Join(parts, "; "))
+	if res.Status != model.TrustPolicyOK {
+		return "", fmt.Errorf("%s", detail)
+	}
+	return detail, nil
 }
 
 // NewCspValidationService 새 CspValidationService 인스턴스 생성
@@ -334,15 +380,41 @@ func (s *CspValidationService) ValidateCredentials(ctx context.Context, userID u
 		return nil, fmt.Errorf("invalid workspaceId: %s", req.WorkspaceID)
 	}
 
+	// region: 요청 → 대상 CspRole 의 CSP 계정 account_info.region (IAM-BUG-065). 형식 오류는 단계 실행 전에 거절
+	if strings.TrimSpace(req.Region) != "" {
+		if err := ValidateRegionFormat(strings.TrimSpace(req.Region)); err != nil {
+			return nil, err
+		}
+	}
+	rc := &validationRegion{requested: req.Region}
+	resp, err := s.dispatchValidation(ctx, userID, kcUserID, workspaceIDInt, cspType, authMethod, steps, rc)
+	if err == nil && resp != nil && rc.used != nil {
+		resp.Region = rc.used.Region
+		resp.RegionSource = rc.used.Source
+		if rc.used.Warning != "" {
+			resp.Warnings = append(resp.Warnings, rc.used.Warning)
+		}
+	}
+	if err == nil && resp != nil {
+		// 응답에 사용한 역할(발급과 같은 결정)을 싣는다. 조회 실패는 진단 결과에 영향을 주지 않는다
+		if used, rerr := s.resolveUserRepo().FindEffectiveUserRoleInWorkspace(userID, workspaceIDInt); rerr == nil {
+			resp.UsedRole = used.ToUsedRole()
+		}
+	}
+	return resp, err
+}
+
+// dispatchValidation CSP·인증 방식별 단계 검증으로 보낸다
+func (s *CspValidationService) dispatchValidation(ctx context.Context, userID uint, kcUserID string, workspaceIDInt uint, cspType, authMethod string, steps []model.ValidationStep, rc *validationRegion) (*model.CspValidationResponse, error) {
 	switch cspType {
 	case "aws":
 		switch authMethod {
 		case string(model.AuthMethodOIDC):
-			return s.validateAWSWithOIDC(ctx, userID, kcUserID, workspaceIDInt, cspType, authMethod, steps)
+			return s.validateAWSWithOIDC(ctx, userID, kcUserID, workspaceIDInt, cspType, authMethod, steps, rc)
 		case string(model.AuthMethodSAML):
-			return s.validateAWSWithSAML(ctx, userID, workspaceIDInt, cspType, authMethod, steps)
+			return s.validateAWSWithSAML(ctx, userID, workspaceIDInt, cspType, authMethod, steps, rc)
 		case string(model.AuthMethodSecretKey):
-			return s.validateAWSWithSecretKey(ctx, userID, workspaceIDInt, cspType, authMethod, steps)
+			return s.validateAWSWithSecretKey(ctx, userID, workspaceIDInt, cspType, authMethod, steps, rc)
 		}
 	case "gcp":
 		switch authMethod {
@@ -356,28 +428,33 @@ func (s *CspValidationService) ValidateCredentials(ctx context.Context, userID u
 
 // --- AWS OIDC (6단계) ---
 
-func (s *CspValidationService) validateAWSWithOIDC(ctx context.Context, userID uint, kcUserID string, workspaceID uint, cspType, authMethod string, steps []model.ValidationStep) (*model.CspValidationResponse, error) {
+func (s *CspValidationService) validateAWSWithOIDC(ctx context.Context, userID uint, kcUserID string, workspaceID uint, cspType, authMethod string, steps []model.ValidationStep, rc *validationRegion) (*model.CspValidationResponse, error) {
 	// Step 1: DB 매핑 조회
 	var mapping *model.RoleMasterCspRoleMapping
 	if !stepRunner(steps, 0, nil, func() (string, error) {
-		userRole, err := s.resolveUserRepo().FindUserRoleInWorkspace(userID, workspaceID)
+		userRole, err := s.resolveUserRepo().FindEffectiveUserRoleInWorkspace(userID, workspaceID)
 		if err != nil || userRole == nil {
 			return "", fmt.Errorf("워크스페이스 역할 없음 — DB에 auth_method=OIDC 매핑 추가 필요")
 		}
 		m, err := s.resolveMappingRepo().FindCspRoleMappingsByRoleIDAndCspType(userRole.RoleID, cspType, authMethod)
+		if errors.Is(err, repository.ErrAmbiguousCspRoleMapping) {
+			return "", fmt.Errorf("매핑 대상 CspRole 이 2개 이상 — 하나만 남기거나 authMethod 를 지정 필요")
+		}
 		if err != nil || m == nil {
 			return "", fmt.Errorf("OIDC 매핑 없음 — mcmp_role_csp_role_mappings에 auth_method=OIDC 레코드 추가 필요")
 		}
 		mapping = m
-		return fmt.Sprintf("roleID=%d → cspRoleID=%d", userRole.RoleID, m.CspRoles[0].ID), nil
+		return fmt.Sprintf("roleID=%d(%s, %s) → cspRoleID=%d", userRole.RoleID, userRole.RoleName, userRole.Source, m.CspRoles[0].ID), nil
 	}) {
 		return buildFailedResponse(cspType, authMethod, 1, steps), nil
 	}
 
 	// Step 2: CspRole 설정 확인
 	var idpArn, roleArn string
+	var oidcRole *model.CspRole
 	if !stepRunner(steps, 1, nil, func() (string, error) {
 		cspRole := mapping.CspRoles[0]
+		oidcRole = mapping.CspRoles[0]
 		if cspRole.IdpIdentifier == "" || cspRole.IamIdentifier == "" {
 			return "", fmt.Errorf("CspRole.idp_identifier(OIDC Provider ARN) 또는 iam_identifier(Role ARN) 비어 있음")
 		}
@@ -406,24 +483,22 @@ func (s *CspValidationService) validateAWSWithOIDC(ctx context.Context, userID u
 	}
 
 	// Step 4: AWS OIDC Provider 확인
+	// 관리용 자격증명으로 확인한다 (IAM-BUG-045: 이전에는 서버 기본 자격증명이라 기본 배포에서 항상 실패했다)
 	if !stepRunner(steps, 3, awsOidcProviderRemediation, func() (string, error) {
-		return s.awsCredService.CheckOIDCProvider(ctx, idpArn)
+		return s.resolveTrustVerifier().VerifyTargetProvider(ctx, oidcRole, string(model.AuthMethodOIDC))
 	}) {
 		return buildFailedResponse(cspType, authMethod, 4, steps), nil
 	}
 
 	// Step 5: IAM Role WebIdentity Trust 확인
 	if !stepRunner(steps, 4, awsOidcRoleTrustRemediation, func() (string, error) {
-		return s.awsCredService.CheckRoleTrust(ctx, roleArn, "sts:AssumeRoleWithWebIdentity", idpArn)
+		return trustStepResult(s.resolveTrustVerifier().VerifyTargetTrustPolicy(ctx, oidcRole, string(model.AuthMethodOIDC)))
 	}) {
 		return buildFailedResponse(cspType, authMethod, 5, steps), nil
 	}
 
 	// Step 6: 임시자격증명 발급
-	defaultRegion := os.Getenv("AWS_REGION")
-	if defaultRegion == "" {
-		defaultRegion = "ap-northeast-2"
-	}
+	defaultRegion := rc.resolve(cspType, mapping)
 	var credSummary *model.CredentialSummary
 	if !stepRunner(steps, 5, nil, func() (string, error) {
 		creds, err := s.awsCredService.AssumeRoleWithWebIdentity(ctx, roleArn, kcUserID, accessToken, idpArn, defaultRegion)
@@ -451,48 +526,61 @@ func (s *CspValidationService) validateAWSWithOIDC(ctx context.Context, userID u
 
 // --- AWS SAML (7단계) ---
 
-func (s *CspValidationService) validateAWSWithSAML(ctx context.Context, userID uint, workspaceID uint, cspType, authMethod string, steps []model.ValidationStep) (*model.CspValidationResponse, error) {
+func (s *CspValidationService) validateAWSWithSAML(ctx context.Context, userID uint, workspaceID uint, cspType, authMethod string, steps []model.ValidationStep, rc *validationRegion) (*model.CspValidationResponse, error) {
 	// Step 1: DB 매핑 조회
 	var mapping *model.RoleMasterCspRoleMapping
 	if !stepRunner(steps, 0, nil, func() (string, error) {
-		userRole, err := s.resolveUserRepo().FindUserRoleInWorkspace(userID, workspaceID)
+		userRole, err := s.resolveUserRepo().FindEffectiveUserRoleInWorkspace(userID, workspaceID)
 		if err != nil || userRole == nil {
 			return "", fmt.Errorf("워크스페이스 역할 없음 — DB에 auth_method=SAML 매핑 추가 필요")
 		}
 		m, err := s.resolveMappingRepo().FindCspRoleMappingsByRoleIDAndCspType(userRole.RoleID, cspType, authMethod)
+		if errors.Is(err, repository.ErrAmbiguousCspRoleMapping) {
+			return "", fmt.Errorf("매핑 대상 CspRole 이 2개 이상 — 하나만 남기거나 authMethod 를 지정 필요")
+		}
 		if err != nil || m == nil {
 			return "", fmt.Errorf("SAML 매핑 없음 — mcmp_role_csp_role_mappings에 auth_method=SAML 레코드 추가 필요")
 		}
 		mapping = m
-		return fmt.Sprintf("roleID=%d → cspRoleID=%d", userRole.RoleID, m.CspRoles[0].ID), nil
+		return fmt.Sprintf("roleID=%d(%s, %s) → cspRoleID=%d", userRole.RoleID, userRole.RoleName, userRole.Source, m.CspRoles[0].ID), nil
 	}) {
 		return buildFailedResponse(cspType, authMethod, 1, steps), nil
 	}
 
 	// Step 2: CspRole 설정 확인
 	var principalArn, roleArn, samlClientAudience string
+	var samlRole *model.CspRole
 	if !stepRunner(steps, 1, nil, func() (string, error) {
 		cspRole := mapping.CspRoles[0]
+		samlRole = mapping.CspRoles[0]
 		if cspRole.IdpIdentifier == "" || cspRole.IamIdentifier == "" {
 			return "", fmt.Errorf("CspRole.idp_identifier(Principal ARN) 또는 iam_identifier(Role ARN) 비어 있음")
 		}
 		principalArn = cspRole.IdpIdentifier
 		roleArn = cspRole.IamIdentifier
-		samlClientAudience = principalArn
-		if extConfig, ok := cspRole.ExtendedConfig["saml_client_id"].(string); ok && extConfig != "" {
-			samlClientAudience = extConfig
+		// SAML 클라이언트 ID 는 발급(csp_credential_service Check 1)과 같은 함수로 정한다 (CspRole → 소속 Config)
+		id, err := userSamlClientID(cspRole)
+		if err != nil {
+			return "", err
 		}
-		return fmt.Sprintf("principalArn=%s roleArn=%s samlClient=%s", principalArn, roleArn, samlClientAudience), nil
+		samlClientAudience = id
+		if !samlIssueByServiceAccount(cspRole) {
+			return fmt.Sprintf("principalArn=%s roleArn=%s samlClient=%s", principalArn, roleArn, samlClientAudience), nil
+		}
+		lookup := s.issuePairLookup
+		if lookup == nil {
+			lookup = dbIssuePairLookup(s.db)
+		}
+		if err := checkIssuePairReady(cspRole, samlClientAudience, lookup); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("principalArn=%s roleArn=%s samlClient=%s exchange=%s(service account, role pair applied)", principalArn, roleArn, samlClientAudience, SamlExchangeClientIssue), nil
 	}) {
 		return buildFailedResponse(cspType, authMethod, 2, steps), nil
 	}
 
 	// Step 3: Keycloak SAML 클라이언트 확인
-	// AWS SAML 클라이언트 ID: extendedConfig["saml_client_id"] 우선, 없으면 SAML_CLIENT_ID_AWS 환경변수 사용
 	kcSamlClientID := samlClientAudience
-	if cspType == "aws" && !strings.Contains(kcSamlClientID, "urn:amazon") {
-		kcSamlClientID = os.Getenv("SAML_CLIENT_ID_AWS")
-	}
 	if !stepRunner(steps, 2, awsKeycloakSamlClientRemediation, func() (string, error) {
 		return s.keycloakService.CheckSAMLClientConfig(ctx, kcSamlClientID)
 	}) {
@@ -503,7 +591,7 @@ func (s *CspValidationService) validateAWSWithSAML(ctx context.Context, userID u
 	// token exchange audience는 Keycloak 클라이언트 ID (kcSamlClientID) 사용
 	var samlAssertion string
 	if !stepRunner(steps, 3, awsKeycloakSamlAssertionRemediation, func() (string, error) {
-		assertion, err := s.keycloakService.GetSamlAssertionByServiceAccount(ctx, kcSamlClientID)
+		assertion, err := issueAwsSamlAssertion(ctx, samlRole, kcSamlClientID, s.keycloakService, s.samlIssuer)
 		if err != nil {
 			return "", fmt.Errorf("SAML Assertion 발급 실패: %v — Keycloak SAML 클라이언트 설정 확인", err)
 		}
@@ -517,23 +605,20 @@ func (s *CspValidationService) validateAWSWithSAML(ctx context.Context, userID u
 
 	// Step 5: AWS SAML Provider 확인
 	if !stepRunner(steps, 4, awsSamlProviderRemediation, func() (string, error) {
-		return s.awsCredService.CheckSAMLProvider(ctx, principalArn)
+		return s.resolveTrustVerifier().VerifyTargetProvider(ctx, samlRole, string(model.AuthMethodSAML))
 	}) {
 		return buildFailedResponse(cspType, authMethod, 5, steps), nil
 	}
 
 	// Step 6: IAM Role SAML Trust 확인
 	if !stepRunner(steps, 5, awsSamlRoleTrustRemediation, func() (string, error) {
-		return s.awsCredService.CheckRoleTrust(ctx, roleArn, "sts:AssumeRoleWithSAML", principalArn)
+		return trustStepResult(s.resolveTrustVerifier().VerifyTargetTrustPolicy(ctx, samlRole, string(model.AuthMethodSAML)))
 	}) {
 		return buildFailedResponse(cspType, authMethod, 6, steps), nil
 	}
 
 	// Step 7: 임시자격증명 발급
-	samlDefaultRegion := os.Getenv("AWS_REGION")
-	if samlDefaultRegion == "" {
-		samlDefaultRegion = "ap-northeast-2"
-	}
+	samlDefaultRegion := rc.resolve(cspType, mapping)
 	var credSummary *model.CredentialSummary
 	if !stepRunner(steps, 6, nil, func() (string, error) {
 		creds, err := s.awsCredService.AssumeRoleWithSAML(ctx, roleArn, principalArn, samlAssertion, samlDefaultRegion)
@@ -561,20 +646,23 @@ func (s *CspValidationService) validateAWSWithSAML(ctx context.Context, userID u
 
 // --- AWS SECRET_KEY (3단계) ---
 
-func (s *CspValidationService) validateAWSWithSecretKey(ctx context.Context, userID uint, workspaceID uint, cspType, authMethod string, steps []model.ValidationStep) (*model.CspValidationResponse, error) {
+func (s *CspValidationService) validateAWSWithSecretKey(ctx context.Context, userID uint, workspaceID uint, cspType, authMethod string, steps []model.ValidationStep, rc *validationRegion) (*model.CspValidationResponse, error) {
 	// Step 1: DB 매핑 조회
 	var mapping *model.RoleMasterCspRoleMapping
 	if !stepRunner(steps, 0, nil, func() (string, error) {
-		userRole, err := s.resolveUserRepo().FindUserRoleInWorkspace(userID, workspaceID)
+		userRole, err := s.resolveUserRepo().FindEffectiveUserRoleInWorkspace(userID, workspaceID)
 		if err != nil || userRole == nil {
 			return "", fmt.Errorf("워크스페이스 역할 없음")
 		}
 		m, err := s.resolveMappingRepo().FindCspRoleMappingsByRoleIDAndCspType(userRole.RoleID, cspType, authMethod)
+		if errors.Is(err, repository.ErrAmbiguousCspRoleMapping) {
+			return "", fmt.Errorf("매핑 대상 CspRole 이 2개 이상 — 하나만 남기거나 authMethod 를 지정 필요")
+		}
 		if err != nil || m == nil {
 			return "", fmt.Errorf("SECRET_KEY 매핑 없음 — mcmp_role_csp_role_mappings에 auth_method=SECRET_KEY 레코드 추가 필요")
 		}
 		mapping = m
-		return fmt.Sprintf("roleID=%d → cspRoleID=%d", userRole.RoleID, m.CspRoles[0].ID), nil
+		return fmt.Sprintf("roleID=%d(%s, %s) → cspRoleID=%d", userRole.RoleID, userRole.RoleName, userRole.Source, m.CspRoles[0].ID), nil
 	}) {
 		return buildFailedResponse(cspType, authMethod, 1, steps), nil
 	}
@@ -598,7 +686,7 @@ func (s *CspValidationService) validateAWSWithSecretKey(ctx context.Context, use
 
 	// Step 3: AWS 연결 확인 (GetCallerIdentity)
 	if !stepRunner(steps, 2, awsSecretKeyInvalidRemediation, func() (string, error) {
-		return s.awsCredService.CheckCallerIdentity(ctx, accessKeyID, secretKey)
+		return s.awsCredService.CheckCallerIdentity(ctx, accessKeyID, secretKey, rc.resolve(cspType, mapping))
 	}) {
 		return buildFailedResponse(cspType, authMethod, 3, steps), nil
 	}
@@ -618,16 +706,19 @@ func (s *CspValidationService) validateGCPWithOIDC(ctx context.Context, userID u
 	// Step 1: DB 매핑 조회
 	var mapping *model.RoleMasterCspRoleMapping
 	if !stepRunner(steps, 0, nil, func() (string, error) {
-		userRole, err := s.resolveUserRepo().FindUserRoleInWorkspace(userID, workspaceID)
+		userRole, err := s.resolveUserRepo().FindEffectiveUserRoleInWorkspace(userID, workspaceID)
 		if err != nil || userRole == nil {
 			return "", fmt.Errorf("워크스페이스 역할 없음")
 		}
 		m, err := s.resolveMappingRepo().FindCspRoleMappingsByRoleIDAndCspType(userRole.RoleID, cspType, authMethod)
+		if errors.Is(err, repository.ErrAmbiguousCspRoleMapping) {
+			return "", fmt.Errorf("매핑 대상 CspRole 이 2개 이상 — 하나만 남기거나 authMethod 를 지정 필요")
+		}
 		if err != nil || m == nil {
 			return "", fmt.Errorf("GCP OIDC 매핑 없음 — auth_method=OIDC, csp_type=gcp 레코드 추가 필요")
 		}
 		mapping = m
-		return fmt.Sprintf("roleID=%d → cspRoleID=%d", userRole.RoleID, m.CspRoles[0].ID), nil
+		return fmt.Sprintf("roleID=%d(%s, %s) → cspRoleID=%d", userRole.RoleID, userRole.RoleName, userRole.Source, m.CspRoles[0].ID), nil
 	}) {
 		return buildFailedResponse(cspType, authMethod, 1, steps), nil
 	}
@@ -716,4 +807,29 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// validationRegion 진단의 region: 요청 값과 실제로 쓴 결과 (발급과 같은 ResolveCspRegion, IAM-BUG-065)
+type validationRegion struct {
+	requested string
+	used      *CspRegion
+}
+
+// resolve 대상 CspRole 의 계정까지 보고 호출 region 을 정한다. 형식 오류는 ValidateCredentials 에서 먼저
+// 거절하므로 여기서 오류가 나면 기본 리전으로 진행한다.
+func (rc *validationRegion) resolve(cspType string, mapping *model.RoleMasterCspRoleMapping) string {
+	var role *model.CspRole
+	if mapping != nil && len(mapping.CspRoles) > 0 {
+		role = mapping.CspRoles[0]
+	}
+	reg, err := ResolveCspRegion(cspType, rc.requested, cspRoleAccount(role))
+	if err != nil {
+		d := DefaultCspRegion(cspType)
+		reg = CspRegion{Region: d, Source: RegionSourceDefault, CallRegion: d}
+		if d == "" {
+			reg.Source = RegionSourceNone
+		}
+	}
+	rc.used = &reg
+	return reg.CallRegion
 }

@@ -13,6 +13,8 @@
 - [Menu and Role Permission](Menu-and-Role-Permission)
 - [MCMP API Permissions](MCMP-API-Permissions)
 - [CSP Integration](CSP-Integration)
+- [CSP Policy Management](CSP-Policy-Management) ([KO](CSP-Policy-Management-ko))
+- [AWS SAML-only Accounts](AWS-SAML-Only-Accounts) ([KO](AWS-SAML-Only-Accounts-ko))
 - [Organizations, Groups and Company](Organizations-Groups-Company)
 
 **Reference**

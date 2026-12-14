@@ -65,7 +65,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		ID:              1,
 		WorkspaceRoleID: 1,
 		CSPType:         "AWS",
-		RoleARN:         "arn:aws:iam::050864702683:role/mciam_viewer",
+		RoleARN:         "arn:aws:iam::123456789012:role/mciam_viewer",
 	}
 	err = db.Create(cspRoleMapping).Error
 	require.NoError(t, err)

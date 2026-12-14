@@ -197,82 +197,89 @@ func (s *WorkspaceService) RemoveProjectFromWorkspace(workspaceID, projectID uin
 	return nil
 }
 
-// AssignRole 워크스페이스에 사용자 역할 할당
-func (s *WorkspaceService) AssignWorkspaceRole(userID, workspaceID, roleID uint) error {
-	// 워크스페이스 존재 여부 확인
-	workspace, err := s.workspaceRepo.FindWorkspaceByID(workspaceID)
-	if err != nil {
-		return fmt.Errorf("워크스페이스를 찾을 수 없습니다: %w", err)
-	}
-	if workspace == nil {
-		return fmt.Errorf("워크스페이스를 찾을 수 없습니다")
-	}
+// 멤버 추가 오류 (핸들러가 HTTP 상태로 구분한다)
+var (
+	ErrWorkspaceRoleRequired  = errors.New("a workspace role (roleId or roleName) is required")
+	ErrRoleNotFound           = errors.New("role not found")
+	ErrNotWorkspaceRole       = errors.New("role is not a workspace role")
+	ErrUserAlreadyInWorkspace = errors.New("user already in workspace")
+	// ErrWorkspaceRoleAlreadyAssigned 같은 (사용자, 워크스페이스, 역할) 이 이미 있음 (역할 할당 API)
+	ErrWorkspaceRoleAlreadyAssigned = errors.New("workspace role already assigned to user")
+)
 
-	// 역할 존재 여부 확인
-	role, err := s.roleRepo.FindRoleByRoleID(roleID, constants.RoleTypeWorkspace)
+// validateWorkspaceRole 역할이 있고 sub 유형 workspace 인지 확인한다
+// (멤버 추가 WorkspaceService.AddUserToWorkspace · 역할 할당 RoleService.AssignWorkspaceRole 공용)
+func validateWorkspaceRole(roleRepo *repository.RoleRepository, roleID uint) (*model.RoleMaster, error) {
+	role, err := roleRepo.FindRoleByRoleID(roleID, "")
 	if err != nil {
-		return fmt.Errorf("역할을 찾을 수 없습니다: %w", err)
+		return nil, fmt.Errorf("failed to find role %d: %w", roleID, err)
 	}
 	if role == nil {
-		return fmt.Errorf("역할을 찾을 수 없습니다")
+		return nil, fmt.Errorf("%w: id=%d", ErrRoleNotFound, roleID)
 	}
-
-	// 워크스페이스 역할 타입 검증
-	roleSub, err := s.roleRepo.FindRoleSubByRoleIDAndType(roleID, constants.RoleTypeWorkspace)
-	if err != nil {
-		return fmt.Errorf("워크스페이스 역할이 아닙니다")
+	roleSub, err := roleRepo.FindRoleSubByRoleIDAndType(roleID, constants.RoleTypeWorkspace)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("failed to check role type of %s: %w", role.Name, err)
 	}
 	if roleSub == nil {
-		return fmt.Errorf("워크스페이스 역할이 아닙니다")
+		return nil, fmt.Errorf("%w: %s", ErrNotWorkspaceRole, role.Name)
 	}
-
-	// 역할 할당
-	return s.roleRepo.AssignWorkspaceRole(userID, workspaceID, roleID)
+	return role, nil
 }
 
-// AddUserToWorkspace 워크스페이스에 사용자를 추가합니다.
-func (s *WorkspaceService) AddUserToWorkspace(workspaceID, userID uint) error {
-	// 워크스페이스 존재 여부 확인
-	_, err := s.workspaceRepo.FindWorkspaceByID(workspaceID)
+// AddUserToWorkspace 워크스페이스에 사용자를 추가한다 (멤버 추가 = 첫 워크스페이스 역할 부여).
+// 역할은 roleID 또는 roleName 으로 반드시 지정한다(기본 역할 없음). 이미 소속된 사용자는 거부한다.
+func (s *WorkspaceService) AddUserToWorkspace(workspaceID, userID, roleID uint, roleName string) (*WorkspaceRoleAssignResult, error) {
+	workspace, err := s.workspaceRepo.FindWorkspaceByID(workspaceID)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("failed to find workspace %d: %w", workspaceID, err)
+	}
+	if workspace == nil {
+		return nil, fmt.Errorf("%w: id=%d", ErrWorkspaceNotFound, workspaceID)
 	}
 
-	// 사용자 존재 여부 확인
 	user, err := s.userRepo.FindUserByID(userID)
-	if err != nil {
-		return errors.New("user not found")
-	}
-	if user == nil {
-		return errors.New("user not found")
+	if err != nil || user == nil {
+		return nil, fmt.Errorf("%w: id=%d", ErrUserNotFound, userID)
 	}
 
-	// 이미 워크스페이스에 속해있는지 확인
+	if roleID == 0 {
+		if roleName == "" {
+			return nil, ErrWorkspaceRoleRequired
+		}
+		named, err := s.roleRepo.FindRoleByRoleName(roleName, "")
+		if err != nil {
+			return nil, fmt.Errorf("failed to find role %s: %w", roleName, err)
+		}
+		if named == nil {
+			return nil, fmt.Errorf("%w: %s", ErrRoleNotFound, roleName)
+		}
+		roleID = named.ID
+	}
+	role, err := validateWorkspaceRole(s.roleRepo, roleID)
+	if err != nil {
+		return nil, err
+	}
+
 	isInWorkspace, err := s.roleRepo.CheckUserInWorkspace(workspaceID, userID)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("failed to check workspace membership: %w", err)
 	}
 	if isInWorkspace {
-		return errors.New("user already in workspace")
+		return nil, fmt.Errorf("%w: user %d, workspace %d (change roles with /api/roles/assign/workspace-role)", ErrUserAlreadyInWorkspace, userID, workspaceID)
 	}
 
-	// 기본 워크스페이스 역할 조회
-	defaultRole, err := s.roleRepo.FindDefaultWorkspaceRole()
-	if err != nil {
+	// 역할 할당 API 와 같은 직접 배정 함수로 쓴다 (교체 없음)
+	var result *WorkspaceRoleAssignResult
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		r, err := assignDirectWorkspaceRole(tx, userID, workspaceID, role, false)
+		result = r
 		return err
+	}); err != nil {
+		return nil, err
 	}
-
-	// 사용자를 워크스페이스에 추가
-	uwr := model.UserWorkspaceRole{
-		UserID:      userID,
-		WorkspaceID: workspaceID,
-		RoleID:      defaultRole.ID,
-	}
-	if err := s.userRepo.CreateUserWorkspaceRole(&uwr); err != nil {
-		return err
-	}
-
-	return nil
+	result.Warnings = directOverrideWarnings(s.db, userID, workspaceID, role.ID, role.Name)
+	return result, nil
 }
 
 // RemoveUserFromWorkspace 워크스페이스에서 사용자를 제거합니다.
@@ -332,23 +339,6 @@ func (s *UserService) ListUserWorkspaceRoles(userID uint) ([]*model.UserWorkspac
 	}
 
 	return userWorkspaceRoles, nil
-}
-
-// 한 유저는 1개의 워크스페이스에서 1개의 역할만 가질 수 있음.
-func (s *UserService) GetUserWorkspaceRoleByWorkspaceID(ctx context.Context, userID uint, workspaceID uint) (*model.UserWorkspaceRole, error) {
-	// 사용자 존재 여부 확인
-	_, err := s.userRepo.FindUserByID(userID)
-	if err != nil {
-		return nil, fmt.Errorf("사용자를 찾을 수 없습니다: %w", err)
-	}
-
-	// 사용자의 워크스페이스 역할 조회
-	userWorkspaceRole, err := s.userRepo.FindUserRoleInWorkspace(userID, workspaceID)
-	if err != nil {
-		return nil, fmt.Errorf("워크스페이스 역할 조회 실패: %w", err)
-	}
-
-	return userWorkspaceRole, nil
 }
 
 func (s *WorkspaceService) ListProjectsByWorkspaceID(workspaceID uint) ([]*model.Project, error) {

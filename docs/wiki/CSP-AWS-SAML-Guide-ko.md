@@ -1,6 +1,6 @@
 # AWS SAML 임시자격증명 구성 절차
 
-> 기준: mc-iam-manager **develop (0.7.4 예정)** 동작. Keycloak 24.0.1에서 확인했습니다.
+> 기준: mc-iam-manager **0.7.4** 동작. Keycloak 24.0.1에서 확인했습니다.
 > 이 문서는 AWS + **SAML** 방식만 다룹니다. 공통 단계(Keycloak OIDC 클라이언트, AWS OIDC Provider, 관리용 Role, CSP Account, OIDC IdP Config)는 [CSP 임시자격증명 설정·발급 절차](CSP-Temporary-Credential-Guide-ko)를 먼저 끝내야 합니다. 개념·API 목록은 [CSP Integration](CSP-Integration)을 참고하세요.
 
 ## 개요

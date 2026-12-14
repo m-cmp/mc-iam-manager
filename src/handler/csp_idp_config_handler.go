@@ -27,6 +27,7 @@ func NewCspIdpConfigHandler(db *gorm.DB) *CspIdpConfigHandler {
 // CreateCspIdpConfig godoc
 // @Summary Create CSP IDP config
 // @Description Create a new CSP IDP configuration
+// @Description For an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).
 // @Tags csp-idp-configs
 // @Accept json
 // @Produce json
@@ -60,12 +61,15 @@ func (h *CspIdpConfigHandler) CreateCspIdpConfig(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "Config is required"})
 	}
 
-	idpConfig, err := h.cspIdpConfigService.CreateCspIdpConfig(&req)
+	idpConfig, pairs, err := h.cspIdpConfigService.CreateCspIdpConfigAndSyncPairs(&req)
 	if err != nil {
+		if service.IsIdpConfigRequestError(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to create IDP config: %v", err)})
 	}
 
-	return c.JSON(http.StatusCreated, idpConfig)
+	return c.JSON(http.StatusCreated, withSamlPairs(idpConfig, pairs))
 }
 
 // ListCspIdpConfigs godoc
@@ -132,6 +136,7 @@ func (h *CspIdpConfigHandler) GetCspIdpConfigByID(c echo.Context) error {
 // UpdateCspIdpConfig godoc
 // @Summary Update CSP IDP config
 // @Description Update CSP IDP configuration details
+// @Description When saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.
 // @Tags csp-idp-configs
 // @Accept json
 // @Produce json
@@ -155,15 +160,18 @@ func (h *CspIdpConfigHandler) UpdateCspIdpConfig(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid request format"})
 	}
 
-	idpConfig, err := h.cspIdpConfigService.UpdateCspIdpConfig(configID, &req)
+	idpConfig, pairs, err := h.cspIdpConfigService.UpdateCspIdpConfigAndSyncPairs(configID, &req)
 	if err != nil {
 		if err.Error() == fmt.Sprintf("IDP config not found with ID: %d", configID) {
 			return c.JSON(http.StatusNotFound, map[string]string{"error": err.Error()})
 		}
+		if service.IsIdpConfigRequestError(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to update IDP config: %v", err)})
 	}
 
-	return c.JSON(http.StatusOK, idpConfig)
+	return c.JSON(http.StatusOK, withSamlPairs(idpConfig, pairs))
 }
 
 // DeleteCspIdpConfig godoc
@@ -327,4 +335,15 @@ func (h *CspIdpConfigHandler) BulkHealthCheck(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, result)
+}
+
+// withSamlPairs Config 저장 응답에 사용자용 Role 쌍 결과를 덧붙인다 (IAM-TECH-058). 쌍을 맞추지 않았으면 기존 응답 그대로다
+func withSamlPairs(cfg *model.CspIdpConfig, pairs *model.SamlPairConfigSync) interface{} {
+	if pairs == nil {
+		return cfg
+	}
+	return struct {
+		*model.CspIdpConfig
+		*model.SamlPairConfigSync
+	}{cfg, pairs}
 }

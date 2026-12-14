@@ -37,7 +37,7 @@ func (CspIdpConfig) TableName() string {
 // OIDC Config 예시:
 //
 //	{
-//	  "oidc_provider_arn": "arn:aws:iam::050864702683:oidc-provider/keycloak.example.com",
+//	  "oidc_provider_arn": "arn:aws:iam::123456789012:oidc-provider/keycloak.example.com",
 //	  "audience": "mciam-client",
 //	  "sts_endpoint": "https://sts.amazonaws.com"
 //	}
@@ -47,7 +47,7 @@ func (CspIdpConfig) TableName() string {
 // AWS SAML:
 //
 //	{
-//	  "saml_provider_arn": "arn:aws:iam::050864702683:saml-provider/keycloak",
+//	  "saml_provider_arn": "arn:aws:iam::123456789012:saml-provider/keycloak",
 //	  "sso_service_location": "https://devkc.onecloudcon.com/realms/saml-demo/protocol/saml",
 //	  "issuer_url": "https://devkc.onecloudcon.com/realms/saml-demo",
 //	  "signin_url": "https://signin.aws.amazon.com/saml/acs/SAMLSPD9IMTW2LM46J042K",

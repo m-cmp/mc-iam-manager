@@ -105,21 +105,23 @@ The certbot container runs as root, so the files are root-owned. `installAll.sh`
 
 ### Renewal
 
-Let's Encrypt certificates expire after 90 days. Renewal is **not** automated by this repository.
+Let's Encrypt certificates expire after 90 days. `./installAll.sh -m prod` registers `/etc/cron.d/mc-iam-manager-cert-renew` right after issuing. It runs twice a day and renews only when the certificate is within 30 days of expiry. Log: `/var/log/mc-iam-manager-cert-renew.log`.
+
+[`scripts/renew-cert.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/scripts/renew-cert.sh) runs the certbot container against `container-volume/mc-iam-manager/certs` and applies the result to nginx:
+
+- `mc-iam-manager-nginx` running: webroot method, then `nginx -s reload` (no downtime)
+- `mc-iam-manager-nginx` not running: standalone method (certbot uses port 80)
 
 ```bash
-cd /path/to/mc-iam-manager
-docker compose -f docker-compose.cert.yaml run --rm mcmp-certbot renew
-docker compose -f docker-compose-standalone.yaml exec mc-iam-manager-nginx nginx -s reload
+# Installed before this feature was added: register automatic renewal once
+sudo ./scripts/renew-cert.sh --install-cron
+
+# Check / renew now
+sudo ./scripts/renew-cert.sh --dry-run        # expected: "all simulated renewals succeeded"
+sudo ./scripts/renew-cert.sh --force-renewal  # for example when the certificate already expired
 ```
 
-`renew` reuses the webroot method recorded at issue time. The HTTPS `nginx.conf` keeps serving `/.well-known/acme-challenge/` on port 80, so nginx can stay up. Reload nginx afterwards so it picks up the new files.
-
-Example cron entry (daily at 12:00):
-
-```cron
-0 12 * * * cd /path/to/mc-iam-manager && docker compose -f docker-compose.cert.yaml run --rm mcmp-certbot renew && docker compose -f docker-compose-standalone.yaml exec -T mc-iam-manager-nginx nginx -s reload
-```
+Port 80 must be reachable from the internet for the HTTP-01 challenge. Running only `docker compose -f docker-compose.cert.yaml run --rm mcmp-certbot renew` does not make nginx read the new certificate, so use the script.
 
 ## HSTS when switching modes
 

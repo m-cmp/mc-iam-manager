@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/m-cmp/mc-iam-manager/config"
 	"github.com/m-cmp/mc-iam-manager/model"
 	"github.com/m-cmp/mc-iam-manager/repository" // For ErrUserNotFound potentially
+	"github.com/m-cmp/mc-iam-manager/util"
 )
 
 // KeycloakService defines operations related to Keycloak interaction.
@@ -38,6 +40,8 @@ type KeycloakService interface {
 	CheckRealm(ctx context.Context) (bool, error)
 	CreateRealm(ctx context.Context, accessToken string) (bool, error)
 	ExistRealm(ctx context.Context, accessToken string) (bool, error)
+	// HasPlatformAdminUser realm 이 있고 platformAdmin realm 역할을 가진 사용자가 1명 이상인지 (initial-admin 재호출 차단, IAM-BUG-014)
+	HasPlatformAdminUser(ctx context.Context, accessToken string) (bool, error)
 	ExistClient(ctx context.Context, accessToken string) (bool, error)
 	CheckClient(ctx context.Context) (bool, error)
 	CreateClient(ctx context.Context, accessToken string) (bool, error)
@@ -608,12 +612,49 @@ func (s *keycloakService) ensureAccessTokenLifespan(ctx context.Context, accessT
 	return nil
 }
 
-// CheckRealm checks if the configured realm exists. Requires admin token.
+// platformAdminRealmRole 최초 설치가 설치 계정에 부여하는 realm 역할 이름
+const platformAdminRealmRole = "platformAdmin"
+
+// HasPlatformAdminUser realm 이 있고 platformAdmin realm 역할을 가진 사용자가 1명 이상이면 true.
+// realm 이나 역할이 아직 없으면(클린 설치) false 다.
+func (s *keycloakService) HasPlatformAdminUser(ctx context.Context, accessToken string) (bool, error) {
+	exists, err := s.ExistRealm(ctx, accessToken)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	if _, err := config.KC.Client.GetRealmRole(ctx, accessToken, config.KC.Realm, platformAdminRealmRole); err != nil {
+		if isKeycloakNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to get realm role %s: %w", platformAdminRealmRole, err)
+	}
+	users, err := config.KC.Client.GetUsersByRoleName(ctx, accessToken, config.KC.Realm, platformAdminRealmRole, gocloak.GetUsersByRoleParams{Max: gocloak.IntP(1)})
+	if err != nil {
+		return false, fmt.Errorf("failed to list users of realm role %s: %w", platformAdminRealmRole, err)
+	}
+	return len(users) > 0, nil
+}
+
+// isKeycloakNotFound Keycloak 이 HTTP 404 로 응답했는지 상태 코드로 확인한다 (오류 문자열은 보지 않는다)
+func isKeycloakNotFound(err error) bool {
+	var apiErr *gocloak.APIError
+	return errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound
+}
+
+// ExistRealm 설정된 realm 이 있는지 확인한다 (관리자 토큰 필요).
+// realm 조회가 404 일 때만 (false, nil) 이고, 권한·서버·연결 오류는 "없음"으로 보지 않고 오류로 돌려준다.
 func (s *keycloakService) ExistRealm(ctx context.Context, accessToken string) (bool, error) {
 
 	// Check if our realm exists
 	log.Printf("[DEBUG] Checking if realm '%s' exists", config.KC.Realm)
 	realmInfo, err := config.KC.Client.GetRealm(ctx, accessToken, config.KC.Realm)
+	if isKeycloakNotFound(err) {
+		log.Printf("[INFO] Realm '%s' does not exist yet", config.KC.Realm)
+		return false, nil
+	}
 	if err != nil {
 		log.Printf("[DEBUG] Failed to get realm '%s': %v", config.KC.Realm, err)
 		log.Printf("[DEBUG] This might be due to missing realm-management permissions")
@@ -671,6 +712,97 @@ func (s *keycloakService) CreateClient(ctx context.Context, accessToken string) 
 	}
 	log.Printf("[DEBUG] Client '%s' created successfully", clientInfo)
 	return true, nil
+}
+
+// oidcAudienceMapperName OIDC 클라이언트 access token 의 aud 에 클라이언트 자신을 넣는 mapper 이름
+const oidcAudienceMapperName = "aud-mciam-oidc-Client"
+
+// oidcAudienceMapper access token aud 에 OIDC 클라이언트 ID 를 포함시키는 audience mapper.
+// 없으면 client_credentials 토큰의 aud 가 account 뿐이라 AWS OIDC Provider 의 audience(client ID)와 맞지 않는다.
+func oidcAudienceMapper(clientID string) gocloak.ProtocolMapperRepresentation {
+	return gocloak.ProtocolMapperRepresentation{
+		Name:           gocloak.StringP(oidcAudienceMapperName),
+		Protocol:       gocloak.StringP("openid-connect"),
+		ProtocolMapper: gocloak.StringP("oidc-audience-mapper"),
+		Config: &map[string]string{
+			"included.client.audience": clientID,
+			"id.token.claim":           "false",
+			"access.token.claim":       "true",
+		},
+	}
+}
+
+// hasOIDCAudienceMapper 클라이언트에 자기 자신을 audience 로 넣는 oidc-audience-mapper 가 있는지 확인한다.
+func hasOIDCAudienceMapper(client *gocloak.Client, clientID string) bool {
+	if client == nil || client.ProtocolMappers == nil {
+		return false
+	}
+	for _, m := range *client.ProtocolMappers {
+		if m.ProtocolMapper == nil || *m.ProtocolMapper != "oidc-audience-mapper" || m.Config == nil {
+			continue
+		}
+		if (*m.Config)["included.client.audience"] == clientID && (*m.Config)["access.token.claim"] == "true" {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureOIDCClient CSP 임시자격증명 발급에 쓰는 OIDC 클라이언트(MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME)를 보장한다.
+//   - 없으면 생성: confidential, Service accounts ON, Direct access grants ON(SAML token-exchange 용 password grant),
+//     Standard flow OFF, secret=MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET, audience mapper 포함
+//   - 있으면 다른 설정은 건드리지 않고 audience mapper 만 없을 때 추가한다. secret 불일치는 경고만 남긴다.
+func (s *keycloakService) ensureOIDCClient(ctx context.Context, accessToken string) error {
+	clientID := config.KC.OIDCClientName
+	clientSecret := config.KC.OIDCClientSecret
+	if clientID == "" || clientSecret == "" {
+		return fmt.Errorf("OIDC client name or secret not configured (MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME/SECRET)")
+	}
+
+	clients, err := config.KC.Client.GetClients(ctx, accessToken, config.KC.Realm, gocloak.GetClientsParams{ClientID: &clientID})
+	if err != nil {
+		return fmt.Errorf("failed to get OIDC client '%s': %w", clientID, err)
+	}
+
+	if len(clients) == 0 {
+		newClient := gocloak.Client{
+			ClientID:                  gocloak.StringP(clientID),
+			Name:                      gocloak.StringP(clientID),
+			Protocol:                  gocloak.StringP("openid-connect"),
+			Secret:                    gocloak.StringP(clientSecret),
+			ClientAuthenticatorType:   gocloak.StringP("client-secret"),
+			Enabled:                   gocloak.BoolP(true),
+			PublicClient:              gocloak.BoolP(false),
+			ServiceAccountsEnabled:    gocloak.BoolP(true),
+			DirectAccessGrantsEnabled: gocloak.BoolP(true),
+			StandardFlowEnabled:       gocloak.BoolP(false),
+			ImplicitFlowEnabled:       gocloak.BoolP(false),
+			ProtocolMappers:           &[]gocloak.ProtocolMapperRepresentation{oidcAudienceMapper(clientID)},
+		}
+		if _, err := config.KC.Client.CreateClient(ctx, accessToken, config.KC.Realm, newClient); err != nil {
+			return fmt.Errorf("failed to create OIDC client '%s': %w", clientID, err)
+		}
+		log.Printf("[INFO] OIDC client '%s' created (confidential, service accounts, direct access grants, audience mapper)", clientID)
+		return nil
+	}
+
+	client := clients[0]
+	if !hasOIDCAudienceMapper(client, clientID) {
+		if _, err := config.KC.Client.CreateClientProtocolMapper(ctx, accessToken, config.KC.Realm, *client.ID, oidcAudienceMapper(clientID)); err != nil {
+			return fmt.Errorf("failed to add audience mapper to OIDC client '%s': %w", clientID, err)
+		}
+		log.Printf("[INFO] audience mapper added to existing OIDC client '%s'", clientID)
+	}
+
+	if cred, err := config.KC.Client.GetClientSecret(ctx, accessToken, config.KC.Realm, *client.ID); err == nil {
+		if cred.Value == nil || *cred.Value != clientSecret {
+			log.Printf("[WARN] OIDC client '%s' secret differs from MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET — CSP credential issuance will fail with invalid_client", clientID)
+		}
+	}
+	if client.ServiceAccountsEnabled == nil || !*client.ServiceAccountsEnabled {
+		log.Printf("[WARN] OIDC client '%s' has service accounts disabled — CSP credential issuance requires it", clientID)
+	}
+	return nil
 }
 
 // GetUserIDFromToken extracts the user ID (subject) from a JWT token.
@@ -884,16 +1016,17 @@ func (s *keycloakService) SetupInitialKeycloakAdmin(ctx context.Context, adminTo
 		return "", fmt.Errorf("keycloak configuration not initialized")
 	}
 
+	// realm 은 조회 결과가 404 일 때만 만든다. 다른 조회 오류면 아무것도 쓰지 않고 중단한다
 	existRealm, err := s.ExistRealm(ctx, adminToken.AccessToken)
 	if err != nil {
-
-		if !existRealm {
-			createRealm, err := s.CreateRealm(ctx, adminToken.AccessToken)
-			if err != nil {
-				return "", fmt.Errorf("failed to create realm: %w", err)
-			}
-			log.Print("[DEBUG] createRealm ", createRealm)
+		return "", fmt.Errorf("failed to check realm: %w", err)
+	}
+	if !existRealm {
+		createRealm, err := s.CreateRealm(ctx, adminToken.AccessToken)
+		if err != nil {
+			return "", fmt.Errorf("failed to create realm: %w", err)
 		}
+		log.Print("[DEBUG] createRealm ", createRealm)
 	} else if err := s.ensureAccessTokenLifespan(ctx, adminToken.AccessToken); err != nil {
 		log.Printf("[WARN] failed to ensure access token lifespan: %v", err)
 	}
@@ -907,6 +1040,12 @@ func (s *keycloakService) SetupInitialKeycloakAdmin(ctx context.Context, adminTo
 			}
 			log.Print("[DEBUG] createClient ", createClient)
 		}
+	}
+
+	// CSP 임시자격증명 발급용 OIDC 클라이언트 보장 (없으면 생성, 있으면 audience mapper 만 보정).
+	// 실패해도 로그인 등 기본 기능은 동작하므로 설치를 막지 않고 경고만 남긴다.
+	if err := s.ensureOIDCClient(ctx, adminToken.AccessToken); err != nil {
+		log.Printf("[WARN] failed to ensure OIDC client: %v", err)
 	}
 
 	// 2. platformAdmin 사용자 생성
@@ -1514,6 +1653,9 @@ func buildSAMLResponse(assertionXML string, destination string) string {
 
 // AssignRealmRoleToUser assigns a realm role to a user
 func (s *keycloakService) AssignRealmRoleToUser(ctx context.Context, kcUserId, roleName string) error {
+	if err := guardReservedRealmRole(roleName); err != nil {
+		return err
+	}
 	if config.KC == nil || config.KC.Client == nil {
 		return fmt.Errorf("keycloak configuration not initialized")
 	}
@@ -1580,6 +1722,11 @@ func (s *keycloakService) SetupPredefinedRoles(ctx context.Context, accessToken 
 	predefinedRoles := strings.Split(os.Getenv("MC_IAM_MANAGER_PREDEFINED_PLATFORM_ROLE"), ",")
 	for _, roleName := range predefinedRoles {
 		roleName = strings.TrimSpace(roleName)
+		// 예약어(platformAdmin, Keycloak 기본 역할)는 predefined 역할로 만들지 않는다 (IAM-BUG-055)
+		if reserved, reason := util.IsReservedRoleName(roleName); reserved {
+			log.Printf("[WARN] MC_IAM_MANAGER_PREDEFINED_PLATFORM_ROLE contains reserved role name %q (%s) — skipped", roleName, reason)
+			continue
+		}
 		if roleName == "" {
 			continue
 		}
@@ -1690,6 +1837,9 @@ func (s *keycloakService) CheckRealmRoleExists(ctx context.Context, roleName str
 // since realm roles are only created lazily on first platform role assignment
 // (see CreateRealmRoleAndWait) and a role may never have been assigned.
 func (s *keycloakService) DeleteRealmRole(ctx context.Context, roleName string) error {
+	if err := guardReservedRealmRole(roleName); err != nil {
+		return err
+	}
 	if config.KC == nil || config.KC.Client == nil {
 		return fmt.Errorf("keycloak configuration not initialized")
 	}
@@ -1718,6 +1868,9 @@ func (s *keycloakService) DeleteRealmRole(ctx context.Context, roleName string) 
 
 // CreateRealmRole creates a realm role
 func (s *keycloakService) CreateRealmRole(ctx context.Context, roleName string) error {
+	if err := guardReservedRealmRole(roleName); err != nil {
+		return err
+	}
 	if config.KC == nil || config.KC.Client == nil {
 		return fmt.Errorf("keycloak configuration not initialized")
 	}
@@ -1743,6 +1896,9 @@ func (s *keycloakService) CreateRealmRole(ctx context.Context, roleName string) 
 
 // RemoveRealmRoleFromUser removes a realm role from a user
 func (s *keycloakService) RemoveRealmRoleFromUser(ctx context.Context, kcUserId, roleName string) error {
+	if err := guardReservedRealmRole(roleName); err != nil {
+		return err
+	}
 	if config.KC == nil || config.KC.Client == nil {
 		return fmt.Errorf("keycloak configuration not initialized")
 	}
@@ -1759,6 +1915,9 @@ func (s *keycloakService) RemoveRealmRoleFromUser(ctx context.Context, kcUserId,
 	if err != nil {
 		return fmt.Errorf("failed to get realm role %s: %w", roleName, err)
 	}
+	if roles == nil { // JSON null 등 목록이 아닌 응답은 "역할 없음"이 아니다 (회수된 것으로 보지 않는다)
+		return fmt.Errorf("failed to get realm role %s: the role lookup did not return a list", roleName)
+	}
 	target := pickExactRealmRole(roles, roleName)
 	if target == nil {
 		log.Printf("Realm role %s not found, skipping removal", roleName)
@@ -1767,6 +1926,9 @@ func (s *keycloakService) RemoveRealmRoleFromUser(ctx context.Context, kcUserId,
 
 	// Remove the role from the user
 	err = config.KC.Client.DeleteRealmRoleFromUser(ctx, token.AccessToken, config.KC.Realm, kcUserId, []gocloak.Role{*target})
+	if isKeycloakNotFound(err) {
+		return s.explainRoleRemovalNotFound(ctx, token.AccessToken, kcUserId, roleName, err)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to remove realm role %s from user %s: %w", roleName, kcUserId, err)
 	}
@@ -1775,8 +1937,42 @@ func (s *keycloakService) RemoveRealmRoleFromUser(ctx context.Context, kcUserId,
 	return nil
 }
 
+// ErrKeycloakUserNotFound 사용자를 조회해 상태 코드 404 로 없는 것을 확인했을 때만 쓴다
+var ErrKeycloakUserNotFound = errors.New("user not found in keycloak")
+
+// explainRoleRemovalNotFound 역할 매핑 삭제의 404 가 사용자가 없어서인지, 역할이 없어서인지 다시 조회해 확인한다.
+// 사용자가 없으면 ErrKeycloakUserNotFound, 사용자는 있고 역할이 없으면 nil(회수할 것이 없음)이다.
+// 확인할 수 없으면 회수된 것으로 보지 않는다.
+func (s *keycloakService) explainRoleRemovalNotFound(ctx context.Context, accessToken, kcUserId, roleName string, removeErr error) error {
+	user, err := config.KC.Client.GetUserByID(ctx, accessToken, config.KC.Realm, kcUserId)
+	if isKeycloakNotFound(err) {
+		return fmt.Errorf("failed to remove realm role %s: %w", roleName, ErrKeycloakUserNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to remove realm role %s (HTTP 404), and the user could not be checked: %w", roleName, err)
+	}
+	if user == nil || user.ID == nil || *user.ID != kcUserId {
+		return fmt.Errorf("failed to remove realm role %s (HTTP 404): the user lookup returned a different or empty user", roleName)
+	}
+	roles, err := config.KC.Client.GetRealmRoles(ctx, accessToken, config.KC.Realm, gocloak.GetRoleParams{Search: &roleName})
+	if err != nil {
+		return fmt.Errorf("failed to remove realm role %s (HTTP 404), and the role could not be checked: %w", roleName, err)
+	}
+	if roles == nil { // JSON null 등 목록이 아닌 응답은 "없음"이 아니다
+		return fmt.Errorf("failed to remove realm role %s (HTTP 404): the role lookup did not return a list", roleName)
+	}
+	if pickExactRealmRole(roles, roleName) == nil {
+		log.Printf("Realm role %s no longer exists, nothing to remove", roleName)
+		return nil
+	}
+	return fmt.Errorf("failed to remove realm role %s although the user and the role exist: %w", roleName, removeErr)
+}
+
 // CreateRealmRoleAndWait creates a realm role and waits for it to be available
 func (s *keycloakService) CreateRealmRoleAndWait(ctx context.Context, roleName string) error {
+	if err := guardReservedRealmRole(roleName); err != nil {
+		return err
+	}
 	if config.KC == nil || config.KC.Client == nil {
 		return fmt.Errorf("keycloak configuration not initialized")
 	}
@@ -1846,6 +2042,9 @@ func (s *keycloakService) IsRealmRoleAssignedToUser(ctx context.Context, kcUserI
 
 // AddRealmRoleToGroup adds a realm role to a Keycloak group (creates group if not exists)
 func (s *keycloakService) AddRealmRoleToGroup(ctx context.Context, groupName, roleName string) error {
+	if err := guardReservedRealmRole(roleName); err != nil {
+		return err
+	}
 	if config.KC == nil || config.KC.Client == nil {
 		return fmt.Errorf("keycloak configuration not initialized")
 	}
@@ -1900,6 +2099,9 @@ func (s *keycloakService) AddRealmRoleToGroup(ctx context.Context, groupName, ro
 
 // RemoveRealmRoleFromGroup removes a realm role from a Keycloak group
 func (s *keycloakService) RemoveRealmRoleFromGroup(ctx context.Context, groupName, roleName string) error {
+	if err := guardReservedRealmRole(roleName); err != nil {
+		return err
+	}
 	if config.KC == nil || config.KC.Client == nil {
 		return fmt.Errorf("keycloak configuration not initialized")
 	}
@@ -2022,8 +2224,16 @@ type kcProtocolMapperForService struct {
 	Config         map[string]string `json:"config"`
 }
 
+// kcClientForService Keycloak client 응답 중 확인에 쓰는 값 (service 패키지 내)
+type kcClientForService struct {
+	ID       string `json:"id"`
+	ClientID string `json:"clientId"`
+}
+
 // CheckSAMLClientConfig Keycloak SAML 클라이언트 존재 및 protocol mapper 구성 확인
 // AWS SAML 연동에 필요한 클라이언트와 Role attribute mapper가 설정되어 있는지 검증한다.
+// 정상 응답에서 클라이언트나 mapper 가 없는 것을 확인했을 때만 ErrSAMLConfigMissing 이다.
+// 로그인·조회 실패와 잘못된 응답(배열이 아님, null, 필요한 값 없음)은 일반 오류다.
 func (s *keycloakService) CheckSAMLClientConfig(ctx context.Context, clientID string) (string, error) {
 	adminToken, err := config.KC.LoginAdmin(ctx)
 	if err != nil {
@@ -2034,18 +2244,35 @@ func (s *keycloakService) CheckSAMLClientConfig(ctx context.Context, clientID st
 	kcHost := config.KC.Host
 
 	// 1. 클라이언트 존재 확인
-	clientsURL := fmt.Sprintf("%s/admin/realms/%s/clients?clientId=%s", kcHost, realm, clientID)
+	// clientId 는 저장된 값 그대로 조회한다. 인코딩하지 않으면 +, &, #, % 가 다른 값이나 다른 파라미터로 바뀐다
+	clientsURL := fmt.Sprintf("%s/admin/realms/%s/clients?clientId=%s", kcHost, realm, url.QueryEscape(clientID))
 	clientsResp, err := kcAdminGetRequest(ctx, clientsURL, adminToken.AccessToken)
 	if err != nil {
 		return "", fmt.Errorf("Keycloak 클라이언트 조회 실패: %v", err)
 	}
 
-	var clients []map[string]interface{}
-	if err := json.Unmarshal(clientsResp, &clients); err != nil || len(clients) == 0 {
-		return "", fmt.Errorf("SAML 클라이언트 '%s' 없음 — Keycloak에 SAML 클라이언트 생성 필요 (KEYCLOAK-AWS-SAML-SETUP.md 참조)", clientID)
+	var clients []*kcClientForService
+	if err := json.Unmarshal(clientsResp, &clients); err != nil {
+		return "", fmt.Errorf("Keycloak 클라이언트 응답 파싱 실패: %v", err)
 	}
-	kcClientID, ok := clients[0]["id"].(string)
-	if !ok || kcClientID == "" {
+	if clients == nil { // JSON null
+		return "", fmt.Errorf("Keycloak 클라이언트 응답이 배열이 아님")
+	}
+	// clientId 가 정확히 같은 클라이언트만 쓴다 (다른 클라이언트의 mapper 로 통과하지 않게)
+	var client *kcClientForService
+	for _, c := range clients {
+		if c == nil || c.ClientID == "" {
+			return "", fmt.Errorf("Keycloak 클라이언트 응답에 clientId 가 없는 항목이 있음")
+		}
+		if client == nil && c.ClientID == clientID {
+			client = c
+		}
+	}
+	if client == nil {
+		return "", samlConfigMissingErrorf("SAML 클라이언트 '%s' 없음 — Keycloak에 SAML 클라이언트 생성 필요 (KEYCLOAK-AWS-SAML-SETUP.md 참조)", clientID)
+	}
+	kcClientID := client.ID
+	if kcClientID == "" {
 		return "", fmt.Errorf("SAML 클라이언트 ID 파싱 실패")
 	}
 
@@ -2056,9 +2283,17 @@ func (s *keycloakService) CheckSAMLClientConfig(ctx context.Context, clientID st
 		return "", fmt.Errorf("Protocol mapper 조회 실패: %v", err)
 	}
 
-	var mappers []kcProtocolMapperForService
+	var mappers []*kcProtocolMapperForService
 	if err := json.Unmarshal(mappersResp, &mappers); err != nil {
 		return "", fmt.Errorf("Protocol mapper 파싱 실패: %v", err)
+	}
+	if mappers == nil { // JSON null
+		return "", fmt.Errorf("Protocol mapper 응답이 배열이 아님")
+	}
+	for _, m := range mappers {
+		if m == nil || m.ProtocolMapper == "" {
+			return "", fmt.Errorf("Protocol mapper 응답에 protocolMapper 가 없는 항목이 있음")
+		}
 	}
 
 	// Role attribute mapper 확인 (CSP SAML Role 전달용)
@@ -2070,7 +2305,7 @@ func (s *keycloakService) CheckSAMLClientConfig(ctx context.Context, clientID st
 		}
 	}
 	if !hasRoleMapper {
-		return "", fmt.Errorf("Role attribute mapper 없음 — saml-role-list-mapper 또는 saml-hardcode-attribute-mapper 설정 필요")
+		return "", samlConfigMissingErrorf("Role attribute mapper 없음 — saml-role-list-mapper 또는 saml-hardcode-attribute-mapper 설정 필요")
 	}
 
 	mapperNames := make([]string, 0, len(mappers))
@@ -2096,4 +2331,14 @@ func kcAdminGetRequest(ctx context.Context, url, token string) ([]byte, error) {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(resp.Body)
+}
+
+// guardReservedRealmRole 예약된 realm 역할(platformAdmin, Keycloak 기본 역할)을 IAM API 경로로 만들거나
+// 할당·회수·삭제하지 못하게 막는 최종 방어선 (IAM-BUG-055).
+// 최초 설치(SetupInitialKeycloakAdmin, SetupPredefinedRoles)는 gocloak 클라이언트를 직접 호출하므로 영향이 없다.
+func guardReservedRealmRole(roleName string) error {
+	if reserved, reason := util.IsReservedRoleName(roleName); reserved {
+		return fmt.Errorf("reserved realm role %q (%s) cannot be managed through this API", roleName, reason)
+	}
+	return nil
 }

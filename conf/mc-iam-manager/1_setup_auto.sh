@@ -3,6 +3,54 @@
 # UID 변수 충돌 방지 - .env 파일이 있으면 source (없으면 env_file 주입값 사용)
 source .env 2>/dev/null || true
 
+# ---- 출력 규칙 ----
+# 요청 본문, 응답 본문 전체, 비밀번호와 토큰(일부라도)은 출력하지 않는다. 이 스크립트의 출력은 컨테이너 로그에 남는다.
+
+# 표준 입력에서 비밀값으로 보이는 문자열을 가린다.
+# 이름이 password·_pass·secret·token 으로 끝나는 변수(대소문자 무관)의 값, "password=..." 같은 쌍, 32자 이상 이어지는 문자열(토큰 등)이 대상이다.
+mask_secrets() {
+    local text name
+    text=$(cat)
+    for name in $(compgen -v | grep -iE '(password|_pass|secret|token)$'); do
+        [ -n "${!name}" ] && text="${text//"${!name}"/<hidden>}"
+    done
+    printf '%s\n' "$text" | sed -E \
+        -e 's/(([Pp]assword|PASSWORD|[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Aa]uthorization|[Bb]earer)["'"'"']?[[:space:]]*[:=]?[[:space:]]*["'"'"']?)[^[:space:],"'"'"'}]{6,}/\1<hidden>/g' \
+        -e 's/[A-Za-z0-9_+=.-]{32,}/<hidden>/g'
+}
+
+# print_response <제목> <응답 본문>: JSON 의 message·error·errorCode 만 가려서 보여 준다. 항상 0 을 돌려준다.
+print_response() {
+    local msg
+    msg=$(printf '%s' "$2" | jq -r 'if type == "object" then [.message, .error, .errorCode] | map(select(type == "string" and . != "")) | unique | join(" / ") else "" end' 2>/dev/null | tr '\r\n' '  ' | mask_secrets | cut -c1-300)
+    if [ -n "${msg// /}" ]; then
+        echo "$1: $msg"
+    else
+        echo "$1: (response body not shown, ${#2} characters)"
+    fi
+    return 0
+}
+
+# print_auth_response <제목> <응답 본문>: 비밀번호를 보내는 요청(로그인·초기 설정·서비스 등록)용. 서버가 쓰는 고정 문구일 때만 보여 준다. 항상 0 을 돌려준다.
+print_auth_response() {
+    local msg
+    msg=$(printf '%s' "$2" | jq -r 'if type == "object" then ([.message, .error] | map(select(type == "string" and . != "")) | first // "") else "" end' 2>/dev/null)
+    case "$msg" in
+        "platform admin is already initialized"|"Failed to check existing platform admin"|\
+        "Keycloak configuration is not initialized"|"Failed to login as admin"|"Failed to get admin token"|\
+        "Failed to setup initial admin"|"Invalid request body"|"Initial admin setup completed successfully"|\
+        "Invalid request format"|"Please enter user ID and password"|\
+        "Keycloak user information not found (possible account synchronization issue)")
+            echo "$1: $msg" ;;
+        "Authentication failed:"*)
+            echo "$1: Authentication failed" ;;
+        *)
+            echo "$1: (response body not shown, ${#2} characters)" ;;
+    esac
+    return 0
+}
+# ---- 출력 규칙 끝 ----
+
 # 자동화된 설정 함수
 auto_setup() {
     echo "=== Starting automated setup process ==="
@@ -14,7 +62,11 @@ auto_setup() {
         echo "ERROR: Platform admin initialization failed"
         return 1
     fi
-    echo "✓ Platform admin initialized successfully"
+    if [ "$PLATFORM_ADMIN_ALREADY_INITIALIZED" = "true" ]; then
+        echo "✓ Platform admin already initialized (skipped)"
+    else
+        echo "✓ Platform admin initialized successfully"
+    fi
     
     # 2. 로그인
     echo "Step 2: Logging in..."
@@ -99,6 +151,15 @@ auto_setup() {
     fi
     echo "✓ Projects synced successfully"
     
+    # 6-1. CSP 임시자격증명용 OIDC 클라이언트 보장 (없으면 생성 + audience mapper)
+    echo "Step 6-1: Ensuring Keycloak OIDC client..."
+    ensure_oidc_client
+    if [ $? -ne 0 ]; then
+        echo "WARNING: Keycloak OIDC client ensure failed (non-fatal) — CSP temporary credentials will fail with invalid_client"
+    else
+        echo "✓ Keycloak OIDC client ensured"
+    fi
+
     # 7. Keycloak client redirect URI 설정
     echo "Step 7: Configuring Keycloak client redirect URIs..."
     configure_keycloak_client_uris
@@ -133,7 +194,16 @@ auto_setup() {
     echo "=== Automated setup completed successfully ==="
 }
 
+# initial-admin 이 "이미 초기화됨"으로 거절한 응답인지 확인한다.
+# 프록시 등 다른 원인의 403 을 성공으로 처리하지 않도록, 서버가 돌려주는 JSON 값과 정확히 비교한다.
+is_already_initialized_response() {
+    [ "$1" = "403" ] || return 1
+    # jq -e 는 입력이 비어 있으면 성공으로 끝날 수 있으므로 종료 코드가 아니라 출력을 비교한다.
+    [ "$(printf '%s' "$2" | jq -r 'type == "object" and .error == true and .message == "platform admin is already initialized"' 2>/dev/null)" = "true" ]
+}
+
 init_platform_admin() {
+    PLATFORM_ADMIN_ALREADY_INITIALIZED=false
     echo "=== Starting Platform Admin Initialization ==="
     echo "Target URL: $MC_IAM_MANAGER_HOST/api/initial-admin"
     echo "Admin Email: $MC_IAM_MANAGER_PLATFORMADMIN_EMAIL"
@@ -146,7 +216,6 @@ init_platform_admin() {
         --arg username "$MC_IAM_MANAGER_PLATFORMADMIN_ID" \
         '{email: $email, password: $password, username: $username}')
     
-    echo "Request JSON: $json_data"
     
     response=$(curl -s -w "HTTPSTATUS:%{http_code}" -X POST \
         --header 'Content-Type: application/json' \
@@ -158,7 +227,7 @@ init_platform_admin() {
     response_body=$(echo $response | sed -e 's/HTTPSTATUS\:.*//g')
     
     echo "Platform admin init HTTP Status: $http_code"
-    echo "Platform admin init Response Body: $response_body"
+    print_auth_response "Platform admin init Response Body" "$response_body"
     
     # 응답 검증
     if [ $? -ne 0 ]; then
@@ -167,6 +236,14 @@ init_platform_admin() {
         return 1
     fi
     
+    # 재실행: 플랫폼 관리자가 이미 있으면 서버가 403 으로 거절한다. 이 경우만 건너뛰고 다음 단계로 진행한다.
+    if is_already_initialized_response "$http_code" "$response_body"; then
+        PLATFORM_ADMIN_ALREADY_INITIALIZED=true
+        echo "ⓘ Platform admin is already initialized — skipping Step 1 and continuing"
+        echo "  If the first run stopped partway through Step 1, the predefined Keycloak realm roles and the default company may be missing (later steps do not create them)."
+        return 0
+    fi
+
     # HTTP 상태 코드 확인
     if [ "$http_code" != "200" ] && [ "$http_code" != "201" ]; then
         echo "ERROR: Platform admin initialization failed with HTTP status $http_code"
@@ -176,7 +253,7 @@ init_platform_admin() {
     # JSON 응답 검증
     if ! echo "$response_body" | jq . > /dev/null 2>&1; then
         echo "ERROR: Invalid JSON response from platform admin API"
-        echo "Raw response: $response_body"
+        print_auth_response "Raw response" "$response_body"
         return 1
     fi
     
@@ -184,7 +261,7 @@ init_platform_admin() {
     if echo "$response_body" | jq -e '.error' > /dev/null 2>&1; then
         echo "ERROR: Platform admin initialization failed with error in response"
         echo "Error details:"
-        echo "$response_body" | jq '.error'
+        print_auth_response "Error" "$response_body"
         return 1
     fi
     
@@ -211,7 +288,6 @@ login() {
         --arg password "$MC_IAM_MANAGER_PLATFORMADMIN_PASSWORD" \
         '{id: $id, password: $password}')
     
-    echo "Login request JSON: $login_json"
     
     response=$(curl -s -w "HTTPSTATUS:%{http_code}" --location --header 'Content-Type: application/json' \
         --data "$login_json" \
@@ -222,7 +298,7 @@ login() {
     response_body=$(echo $response | sed -e 's/HTTPSTATUS\:.*//g')
     
     echo "Login HTTP Status: $http_code"
-    echo "Login Response Body: $response_body"
+    print_auth_response "Login Response Body" "$response_body"
     
     # 응답 검증
     if [ $? -ne 0 ]; then
@@ -234,6 +310,11 @@ login() {
     # HTTP 상태 코드 확인
     if [ "$http_code" != "200" ]; then
         echo "ERROR: Login failed with HTTP status $http_code"
+        if [ "$http_code" = "401" ]; then
+            echo "Possible cause: MC_IAM_MANAGER_PLATFORMADMIN_ID/PASSWORD do not match the Keycloak user."
+            echo "Setup does not change the password of an existing user, even if .env changes."
+            echo "Set the values currently in use, or reset the password in the Keycloak admin console. Also check the Keycloak client settings."
+        fi
         return 1
     fi
     
@@ -246,15 +327,13 @@ login() {
     # 디버깅: 응답이 유효한 JSON인지 확인
     if ! echo "$response_body" | jq . > /dev/null 2>&1; then
         echo "ERROR: Invalid JSON response"
-        echo "Raw response: $response_body"
+        print_auth_response "Raw response" "$response_body"
         return 1
     fi
     
     # 디버깅: access_token 필드가 있는지 확인
     if ! echo "$response_body" | jq -e '.access_token' > /dev/null 2>&1; then
         echo "ERROR: access_token field not found in response"
-        echo "Available fields:"
-        echo "$response_body" | jq 'keys'
         return 1
     fi
     
@@ -263,11 +342,10 @@ login() {
     # 디버깅: 토큰이 제대로 추출되었는지 확인
     if [ -z "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" ] || [ "$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" = "null" ]; then
         echo "ERROR: Failed to extract access token"
-        echo "Extracted token: '$MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN'"
         return 1
     fi
     
-    echo "✓ Access token extracted successfully: ${MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN:0:20}..."
+    echo "✓ Access token extracted successfully"
     echo "✓ Login successful"
     return 0
 }
@@ -314,7 +392,7 @@ init_organizations() {
 
     http_code=$(echo "$http_and_body" | tail -n1)
     body=$(echo "$http_and_body" | sed '$d')
-    echo "Organization seed response ($http_code): $body"
+    print_response "Organization seed response ($http_code)" "$body"
 
     if [ "$http_code" != "200" ]; then
         echo "ERROR: Organization seed failed with HTTP status $http_code"
@@ -342,7 +420,7 @@ init_predefined_roles() {
             return 1
         fi
         
-        echo "Response for role $role: $response"
+        print_response "Response for role $role" "$response"
         
         # 성공 여부 확인
         if echo "$response" | jq -e '.error' > /dev/null 2>&1; then
@@ -375,7 +453,7 @@ init_menu() {
         return 1
     fi
     
-    echo "Menu initialization response: $response"
+    print_response "Menu initialization response" "$response"
     
     # 성공 여부 확인
     if echo "$response" | jq -e '.error' > /dev/null 2>&1; then
@@ -438,7 +516,7 @@ init_menu_permissions() {
     http_code=$(printf '%s\n' "$http_and_body" | tail -n1)
     response=$(printf '%s\n' "$http_and_body" | sed '$d')
 
-    echo "Menu permission (YAML) initialization response (HTTP $http_code): $response"
+    print_response "Menu permission (YAML) initialization response (HTTP $http_code)" "$response"
 
     if [ "$http_code" != "200" ]; then
         echo "ERROR: Menu permission (YAML) initialization failed (HTTP $http_code)"
@@ -479,7 +557,7 @@ init_api_resources() {
         return 1
     fi
     
-    echo "API resources initialization response: $response"
+    print_response "API resources initialization response" "$response"
     
     # 성공 여부 확인
     if echo "$response" | jq -e '.error' > /dev/null 2>&1; then
@@ -538,7 +616,7 @@ register_framework_services() {
             && echo "  ✓ Updated: $name ($base_url)" \
             || echo "  ✓ Already registered: $name (psql unavailable, skipped)"
         else
-            echo "  ✗ Failed to register $name (HTTP $http_code): $response_body"
+            print_auth_response "  ✗ Failed to register $name (HTTP $http_code)" "$response_body"
             return 1
         fi
         return 0
@@ -647,7 +725,7 @@ update_public_service_urls() {
     if [ "$http_code" = "200" ]; then
         echo "  ✓ Updated mc-cost-optimizer-fe baseurl: ${cost_fe_public_url}"
     else
-        echo "  ✗ Failed to update mc-cost-optimizer-fe (HTTP $http_code): $response_body"
+        print_response "  ✗ Failed to update mc-cost-optimizer-fe (HTTP $http_code)" "$response_body"
         return 1
     fi
 
@@ -678,7 +756,7 @@ update_public_service_urls() {
     if [ "$http_code" = "200" ]; then
         echo "  ✓ Updated mc-workflow-manager-fe baseurl: ${wf_public_url}"
     else
-        echo "  ✗ Failed to update mc-workflow-manager-fe (HTTP $http_code): $response_body"
+        print_response "  ✗ Failed to update mc-workflow-manager-fe (HTTP $http_code)" "$response_body"
         return 1
     fi
 
@@ -709,7 +787,7 @@ update_public_service_urls() {
     if [ "$http_code" = "200" ]; then
         echo "  ✓ Updated mc-data-manager-fe baseurl: ${dm_public_url}"
     else
-        echo "  ✗ Failed to update mc-data-manager-fe (HTTP $http_code): $response_body"
+        print_response "  ✗ Failed to update mc-data-manager-fe (HTTP $http_code)" "$response_body"
         return 1
     fi
 
@@ -740,7 +818,7 @@ update_public_service_urls() {
     if [ "$http_code" = "200" ]; then
         echo "  ✓ Updated mc-application-manager-fe baseurl: ${am_public_url}"
     else
-        echo "  ✗ Failed to update mc-application-manager-fe (HTTP $http_code): $response_body"
+        print_response "  ✗ Failed to update mc-application-manager-fe (HTTP $http_code)" "$response_body"
         return 1
     fi
 
@@ -755,7 +833,7 @@ init_cloud_resources() {
         --header 'Content-Type: multipart/form-data' \
         --form "file=@./cloud-resource.yaml" \
         "$MC_IAM_MANAGER_HOST/api/resource/file/framework/all")
-    echo "Cloud resources initialization response: $response"
+    print_response "Cloud resources initialization response" "$response"
     echo "Cloud resources initialized"
 }
 
@@ -765,7 +843,7 @@ map_api_cloud_resources() {
         --header "Authorization: Bearer $MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" \
         --header 'Content-Type: application/json' \
         "$MC_IAM_MANAGER_HOST/api/resource/mapping/api-cloud")
-    echo "API-Cloud resources mapping response: $response"
+    print_response "API-Cloud resources mapping response" "$response"
     echo "API-Cloud resources mapping completed"
 }
 
@@ -776,7 +854,7 @@ map_workspace_csp_roles() {
         --header "Authorization: Bearer $MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" \
         --header 'Content-Type: application/json' \
         "$MC_IAM_MANAGER_HOST/api/workspace-roles/csp-mapping")
-    echo "Workspace-CSP role mapping response: $response"
+    print_response "Workspace-CSP role mapping response" "$response"
     echo "Workspace-CSP role mapping completed"
 }
 
@@ -784,7 +862,6 @@ map_workspace_csp_roles() {
 sync_projects() {
     echo "=== Starting Project Sync Process ==="
     echo "Target URL: $MC_IAM_MANAGER_HOST/api/setup/sync-projects"
-    echo "Access Token: ${MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN:0:20}..."
     
     # mc-infra-manager 상태 확인
     echo "Checking mc-infra-manager availability..."
@@ -793,7 +870,7 @@ sync_projects() {
     infra_body=$(echo $infra_response | sed -e 's/HTTPSTATUS\:.*//g')
     
     echo "mc-infra-manager health check - HTTP Status: $infra_http_code"
-    echo "mc-infra-manager health check - Response: $infra_body"
+    print_response "mc-infra-manager health check - Response" "$infra_body"
     
     if [ "$infra_http_code" != "200" ]; then
         echo "ERROR: mc-infra-manager is not healthy (HTTP $infra_http_code)"
@@ -812,7 +889,7 @@ sync_projects() {
     response_body=$(echo $response | sed -e 's/HTTPSTATUS\:.*//g')
     
     echo "Project sync HTTP Status: $http_code"
-    echo "Project sync Response Body: $response_body"
+    print_response "Project sync Response Body" "$response_body"
     
     # 응답 검증
     if [ $? -ne 0 ]; then
@@ -830,7 +907,7 @@ sync_projects() {
     # JSON 응답 검증
     if ! echo "$response_body" | jq . > /dev/null 2>&1; then
         echo "ERROR: Invalid JSON response from project sync API"
-        echo "Raw response: $response_body"
+        print_response "Raw response" "$response_body"
         return 1
     fi
     
@@ -838,14 +915,100 @@ sync_projects() {
     if echo "$response_body" | jq -e '.error' > /dev/null 2>&1; then
         echo "ERROR: Project sync failed with error in response"
         echo "Error details:"
-        echo "$response_body" | jq '.error'
+        print_response "Error" "$response_body"
         return 1
     fi
     
     # 성공 시 상세 정보 출력
     echo "✓ Project sync completed successfully"
     echo "Response details:"
-    echo "$response_body" | jq .
+    print_response "Response" "$response_body"
+    return 0
+}
+
+# CSP 임시자격증명 발급에 쓰는 OIDC 클라이언트(MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME)를 보장한다.
+# mc-iam-manager 가 /api/initial-admin 에서 만들지만, 이전 버전 이미지·기존 설치를 위해 여기서도 확인한다.
+# - 없으면 생성: confidential, Service accounts ON, Direct access grants ON, Standard flow OFF,
+#   secret=MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET
+# - access token aud 에 클라이언트 자신을 넣는 audience mapper 가 없으면 추가 (AWS OIDC Provider audience 일치용)
+# - 이미 있으면 다른 설정은 바꾸지 않는다. 멱등.
+ensure_oidc_client() {
+    echo "=== Ensuring Keycloak OIDC Client ==="
+
+    OIDC_CLIENT="$MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME"
+    if [ -z "$OIDC_CLIENT" ] || [ -z "$MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET" ]; then
+        echo "ERROR: MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME / MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET is not set"
+        return 1
+    fi
+
+    KC_ADMIN_TOKEN=$(curl -s -X POST \
+        "${MC_IAM_MANAGER_KEYCLOAK_HOST}/realms/master/protocol/openid-connect/token" \
+        -H "Content-Type: application/x-www-form-urlencoded" \
+        -d "grant_type=password" \
+        -d "client_id=admin-cli" \
+        --data-urlencode "username=${MC_IAM_MANAGER_KEYCLOAK_ADMIN}" \
+        --data-urlencode "password=${MC_IAM_MANAGER_KEYCLOAK_ADMIN_PASSWORD}" \
+        | jq -r '.access_token' 2>/dev/null)
+
+    if [ -z "$KC_ADMIN_TOKEN" ] || [ "$KC_ADMIN_TOKEN" = "null" ]; then
+        echo "ERROR: Failed to obtain Keycloak admin token"
+        return 1
+    fi
+
+    KC_ADMIN_URL="${MC_IAM_MANAGER_KEYCLOAK_HOST}/admin/realms/${MC_IAM_MANAGER_KEYCLOAK_REALM}"
+
+    AUD_MAPPER=$(jq -n --arg c "$OIDC_CLIENT" '{
+        name: "aud-mciam-oidc-Client",
+        protocol: "openid-connect",
+        protocolMapper: "oidc-audience-mapper",
+        config: {"included.client.audience": $c, "id.token.claim": "false", "access.token.claim": "true"}
+    }')
+
+    CLIENT_JSON=$(curl -s "${KC_ADMIN_URL}/clients?clientId=${OIDC_CLIENT}" \
+        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}")
+    CLIENT_ID=$(echo "$CLIENT_JSON" | jq -r '.[0].id // empty' 2>/dev/null)
+
+    if [ -z "$CLIENT_ID" ]; then
+        BODY=$(jq -n --arg c "$OIDC_CLIENT" --arg s "$MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET" --argjson m "$AUD_MAPPER" '{
+            clientId: $c, name: $c, protocol: "openid-connect", enabled: true,
+            publicClient: false, clientAuthenticatorType: "client-secret", secret: $s,
+            serviceAccountsEnabled: true, directAccessGrantsEnabled: true,
+            standardFlowEnabled: false, implicitFlowEnabled: false,
+            protocolMappers: [$m]
+        }')
+        HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${KC_ADMIN_URL}/clients" \
+            -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$BODY")
+        if [ "$HTTP" = "201" ]; then
+            echo "  ✓ Created: $OIDC_CLIENT (confidential, service accounts, direct access grants, audience mapper)"
+            return 0
+        fi
+        echo "  ✗ Failed to create $OIDC_CLIENT (HTTP $HTTP)"
+        return 1
+    fi
+
+    echo "  ✓ Exists: $OIDC_CLIENT"
+    HAS_MAPPER=$(echo "$CLIENT_JSON" | jq --arg c "$OIDC_CLIENT" '[.[0].protocolMappers[]? | select(.protocolMapper == "oidc-audience-mapper" and .config["included.client.audience"] == $c and .config["access.token.claim"] == "true")] | length')
+    if [ "$HAS_MAPPER" = "0" ]; then
+        HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+            "${KC_ADMIN_URL}/clients/${CLIENT_ID}/protocol-mappers/models" \
+            -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$AUD_MAPPER")
+        if [ "$HTTP" = "201" ]; then
+            echo "  ✓ Added audience mapper to $OIDC_CLIENT"
+        else
+            echo "  ✗ Failed to add audience mapper to $OIDC_CLIENT (HTTP $HTTP)"
+            return 1
+        fi
+    fi
+
+    CURRENT_SECRET=$(curl -s "${KC_ADMIN_URL}/clients/${CLIENT_ID}/client-secret" \
+        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" | jq -r '.value // empty')
+    if [ "$CURRENT_SECRET" != "$MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET" ]; then
+        echo "  ⚠️  $OIDC_CLIENT secret differs from MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET (not changed)"
+    fi
     return 0
 }
 
@@ -937,7 +1100,7 @@ map_workspace_projects() {
         return 1
     fi
     
-    echo "Workspace list response: $workspace_response"
+    print_response "Workspace list response" "$workspace_response"
     
     # 첫 번째 워크스페이스 ID 추출
     workspace_id=$(echo "$workspace_response" | jq -r '.[0].id // empty')
@@ -963,7 +1126,7 @@ map_workspace_projects() {
         return 1
     fi
     
-    echo "Project list response: $project_response"
+    print_response "Project list response" "$project_response"
     
     # 모든 프로젝트 ID 추출 (문자열로 변환)
     project_ids=$(echo "$project_response" | jq -r '[.[].id | tostring]')
@@ -979,7 +1142,6 @@ map_workspace_projects() {
     json_data=$(jq -n --arg workspace_id "$workspace_id" --argjson project_ids "$project_ids" \
         '{workspaceId: $workspace_id, projectIds: $project_ids}')
     
-    echo "Workspace-Project mapping request JSON: $json_data"
     response=$(curl -s -w "HTTPSTATUS:%{http_code}" -X POST \
         --header "Authorization: Bearer $MC_IAM_MANAGER_PLATFORMADMIN_ACCESSTOKEN" \
         --header 'Content-Type: application/json' \
@@ -991,7 +1153,7 @@ map_workspace_projects() {
     response_body=$(echo $response | sed -e 's/HTTPSTATUS\:.*//g')
     
     echo "Workspace-Project mapping HTTP Status: $http_code"
-    echo "Workspace-Project mapping Response Body: $response_body"
+    print_response "Workspace-Project mapping Response Body" "$response_body"
     
     # 응답 검증
     if [ $? -ne 0 ]; then
@@ -1009,7 +1171,7 @@ map_workspace_projects() {
     # JSON 응답 검증
     if ! echo "$response_body" | jq . > /dev/null 2>&1; then
         echo "ERROR: Invalid JSON response from workspace-project mapping API"
-        echo "Raw response: $response_body"
+        print_response "Raw response" "$response_body"
         return 1
     fi
     
@@ -1017,7 +1179,7 @@ map_workspace_projects() {
     if echo "$response_body" | jq -e '.error' > /dev/null 2>&1; then
         echo "ERROR: Workspace-project mapping failed with error in response"
         echo "Error details:"
-        echo "$response_body" | jq '.error'
+        print_response "Error" "$response_body"
         return 1
     fi
     
@@ -1066,7 +1228,7 @@ assign_platformadmin_workspace_role() {
     response_body=$(echo $response | sed -e 's/HTTPSTATUS\:.*//g')
 
     echo "platformAdmin workspace role assignment HTTP Status: $http_code"
-    echo "platformAdmin workspace role assignment Response Body: $response_body"
+    print_response "platformAdmin workspace role assignment Response Body" "$response_body"
 
     if [ "$http_code" != "200" ]; then
         echo "ERROR: platformAdmin workspace role assignment failed with HTTP status $http_code"
@@ -1075,13 +1237,13 @@ assign_platformadmin_workspace_role() {
 
     if ! echo "$response_body" | jq . > /dev/null 2>&1; then
         echo "ERROR: Invalid JSON response from workspace-role assignment API"
-        echo "Raw response: $response_body"
+        print_response "Raw response" "$response_body"
         return 1
     fi
 
     if echo "$response_body" | jq -e '.error' > /dev/null 2>&1; then
         echo "ERROR: platformAdmin workspace role assignment failed with error in response"
-        echo "$response_body" | jq '.error'
+        print_response "Error" "$response_body"
         return 1
     fi
 

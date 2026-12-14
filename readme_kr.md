@@ -92,7 +92,7 @@ curl -s http://localhost:5000/readyz
 | 설치 후 초기화 | [Initial Setup](https://github.com/m-cmp/mc-iam-manager/wiki/Initial-Setup) |
 | 메뉴·역할 권한, 백업과 복구 | [Menu and Role Permission](https://github.com/m-cmp/mc-iam-manager/wiki/Menu-and-Role-Permission) |
 | 프레임워크 API 레지스트리와 권한 | [MCMP API Permissions](https://github.com/m-cmp/mc-iam-manager/wiki/MCMP-API-Permissions) |
-| CSP 계정, IdP, 임시 자격증명 | [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) |
+| CSP 계정, IdP, 임시 자격증명 | [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) · [CSP 정책 관리](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Policy-Management-ko) · [SAML 만 쓰는 AWS 계정](https://github.com/m-cmp/mc-iam-manager/wiki/AWS-SAML-Only-Accounts-ko) |
 | 조직, 그룹, 회사 | [Organizations, Groups and Company](https://github.com/m-cmp/mc-iam-manager/wiki/Organizations-Groups-Company) |
 | REST API와 Swagger | [API Reference](https://github.com/m-cmp/mc-iam-manager/wiki/API-Reference) |
 | 다른 서비스에서 IAM 토큰 검증 | [Token Validation for Services](https://github.com/m-cmp/mc-iam-manager/wiki/Token-Validation-for-Services) · [`iamtokenvalidator`](iamtokenvalidator/README.md) |

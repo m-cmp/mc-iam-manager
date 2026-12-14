@@ -19,8 +19,12 @@ type mockValUserRepo struct {
 	roleErr error
 }
 
-func (m *mockValUserRepo) FindUserRoleInWorkspace(userID, workspaceID uint) (*model.UserWorkspaceRole, error) {
-	return m.role, m.roleErr
+// FindEffectiveUserRoleInWorkspace 기존 fixture(직접 배정 행)를 유효 역할(direct)로 돌려준다
+func (m *mockValUserRepo) FindEffectiveUserRoleInWorkspace(userID, workspaceID uint) (*model.EffectiveWorkspaceRole, error) {
+	if m.roleErr != nil || m.role == nil {
+		return nil, m.roleErr
+	}
+	return &model.EffectiveWorkspaceRole{WorkspaceID: m.role.WorkspaceID, RoleID: m.role.RoleID, Source: model.WorkspaceRoleSourceDirect}, nil
 }
 
 type mockValMappingRepo struct {
@@ -68,25 +72,23 @@ func (m *mockValAwsService) AssumeRoleWithWebIdentity(_ context.Context, roleArn
 func (m *mockValAwsService) AssumeRoleWithSAML(_ context.Context, roleArn, principalArn, samlAssertion, region string) (*model.CspCredentialResponse, error) {
 	return m.samlResult, m.samlErr
 }
-func (m *mockValAwsService) CheckOIDCProvider(_ context.Context, oidcProviderArn string) (string, error) {
-	if m.oidcProviderErr != nil {
-		return "", m.oidcProviderErr
-	}
-	return "", nil
-}
-func (m *mockValAwsService) CheckSAMLProvider(_ context.Context, samlProviderArn string) (string, error) {
-	if m.samlProviderErr != nil {
+// 관리용 자격증명 경로의 provider·신뢰 정책 단계 (IAM-BUG-045). 같은 오류 필드를 쓴다
+func (m *mockValAwsService) VerifyTargetProvider(_ context.Context, _ *model.CspRole, method string) (string, error) {
+	if method == string(model.AuthMethodSAML) && m.samlProviderErr != nil {
 		return "", m.samlProviderErr
 	}
-	return "", nil
-}
-func (m *mockValAwsService) CheckRoleTrust(_ context.Context, roleArn, expectedAction, expectedProviderArn string) (string, error) {
-	if m.roleTrustErr != nil {
-		return "", m.roleTrustErr
+	if method == string(model.AuthMethodOIDC) && m.oidcProviderErr != nil {
+		return "", m.oidcProviderErr
 	}
-	return "", nil
+	return "provider ok", nil
 }
-func (m *mockValAwsService) CheckCallerIdentity(_ context.Context, accessKeyID, secretKey string) (string, error) {
+func (m *mockValAwsService) VerifyTargetTrustPolicy(_ context.Context, role *model.CspRole, methods ...string) *model.TrustPolicyCheck {
+	if m.roleTrustErr != nil {
+		return &model.TrustPolicyCheck{Status: model.TrustPolicyMismatch, RoleName: role.Name, Message: m.roleTrustErr.Error()}
+	}
+	return &model.TrustPolicyCheck{Status: model.TrustPolicyOK, RoleName: role.Name}
+}
+func (m *mockValAwsService) CheckCallerIdentity(_ context.Context, accessKeyID, secretKey, _ string) (string, error) {
 	if m.callerIdentityErr != nil {
 		return "", m.callerIdentityErr
 	}
@@ -110,6 +112,9 @@ func buildValMapping(authMethod string, idpArn, roleArn string) *model.RoleMaste
 	cspRole := &model.CspRole{
 		IdpIdentifier: idpArn,
 		IamIdentifier: roleArn,
+	}
+	if authMethod == "SAML" {
+		cspRole.ExtendedConfig = map[string]interface{}{"saml_client_id": "urn:amazon:webservices"}
 	}
 	return &model.RoleMasterCspRoleMapping{
 		RoleID:    1,
@@ -160,6 +165,7 @@ func newValService(
 		mappingRepoIface: &mockValMappingRepo{mapping: mapping, mappingErr: mappingErr},
 		keycloakService:  kc,
 		awsCredService:   aws,
+		trustVerifier:    aws,
 	}
 }
 

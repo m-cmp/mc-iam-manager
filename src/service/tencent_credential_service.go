@@ -97,7 +97,7 @@ const (
 // roleArn:       Tencent CAM Role ARN (e.g., qcs::cam::uin/123:roleName/myRole)
 // principalArn:  Tencent CAM SAML provider ARN (e.g., qcs::cam::uin/123:saml-provider/myIdP)
 // samlAssertion: Base64-encoded SAML2 assertion from Keycloak
-// region:        Tencent Cloud region (used in response only; STS itself is global)
+// region:        Tencent Cloud region (SAML: X-TC-Region header; endpoint is fixed sts.tencentcloudapi.com)
 func (s *tencentCredentialService) AssumeRoleWithSAML(
 	ctx context.Context,
 	secretID string,
@@ -201,7 +201,7 @@ func (s *tencentCredentialService) AssumeRoleWithSAML(
 // providerId:        CAM에 등록한 OIDC Provider의 Name(전체 ARN이 아님). 문서 예시의 리터럴
 //                    "OIDC"를 그대로 보내면 "identity no exist"로 항상 실패함을 실 API로 확인함.
 // webIdentityToken:  Keycloak이 발급한 OIDC ID Token (AccessToken이 아님 — aud가 클라이언트 ID인 ID Token 필요)
-// region:            Tencent Cloud region (X-TC-Region 헤더로 전달; STS 자체는 글로벌 엔드포인트)
+// region:            Tencent Cloud region (X-TC-Region 헤더로 전달; 호출 주소는 sts.tencentcloudapi.com 고정)
 func (s *tencentCredentialService) AssumeRoleWithWebIdentity(
 	ctx context.Context,
 	secretID string,

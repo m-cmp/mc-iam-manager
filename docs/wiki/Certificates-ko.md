@@ -107,21 +107,23 @@ certbot 컨테이너는 root로 실행되므로 생성된 파일도 root 소유�
 
 ### 갱신
 
-Let's Encrypt 인증서는 90일 후 만료됩니다. 이 레포지토리는 갱신을 자동화하지 **않습니다**.
+Let's Encrypt 인증서는 90일 후 만료됩니다. `./installAll.sh -m prod`는 발급 직후 `/etc/cron.d/mc-iam-manager-cert-renew`를 등록합니다. 하루 2회 실행되고, 만료가 30일 이내일 때만 실제로 갱신합니다. 로그는 `/var/log/mc-iam-manager-cert-renew.log`입니다.
+
+[`scripts/renew-cert.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/scripts/renew-cert.sh)는 certbot 컨테이너로 `container-volume/mc-iam-manager/certs`를 갱신하고 nginx에 반영합니다.
+
+- `mc-iam-manager-nginx` 실행 중: webroot 방식으로 갱신한 뒤 `nginx -s reload`(중단 없음)
+- `mc-iam-manager-nginx` 미실행: standalone 방식(certbot이 80 포트 사용)
 
 ```bash
-cd /path/to/mc-iam-manager
-docker compose -f docker-compose.cert.yaml run --rm mcmp-certbot renew
-docker compose -f docker-compose-standalone.yaml exec mc-iam-manager-nginx nginx -s reload
+# 이 기능이 추가되기 전에 설치한 환경: 자동 갱신을 한 번 등록
+sudo ./scripts/renew-cert.sh --install-cron
+
+# 갱신 검증 / 즉시 갱신
+sudo ./scripts/renew-cert.sh --dry-run        # 기대값: "all simulated renewals succeeded"
+sudo ./scripts/renew-cert.sh --force-renewal  # 예: 이미 만료된 경우
 ```
 
-`renew`는 발급 시 기록된 webroot 방식을 그대로 사용합니다. HTTPS `nginx.conf`는 80 포트에서 계속 `/.well-known/acme-challenge/`를 제공하므로 nginx를 내리지 않아도 됩니다. 갱신 후에는 새 파일을 읽도록 nginx를 reload하세요.
-
-cron 등록 예시(매일 12:00):
-
-```cron
-0 12 * * * cd /path/to/mc-iam-manager && docker compose -f docker-compose.cert.yaml run --rm mcmp-certbot renew && docker compose -f docker-compose-standalone.yaml exec -T mc-iam-manager-nginx nginx -s reload
-```
+HTTP-01 검증을 위해 80 포트가 인터넷에서 접근 가능해야 합니다. `docker compose -f docker-compose.cert.yaml run --rm mcmp-certbot renew`만 실행하면 nginx가 새 인증서를 읽지 않으므로 위 스크립트를 쓰세요.
 
 ## 모드 전환 시 HSTS
 

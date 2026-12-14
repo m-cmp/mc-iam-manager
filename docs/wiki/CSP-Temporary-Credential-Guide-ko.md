@@ -1,6 +1,6 @@
 # CSP 임시자격증명 설정·발급 절차
 
-> 기준: mc-iam-manager **develop (0.7.4 예정)**, mc-web-console develop (0.7.5 예정). 0.7.1 이하와 다른 점은 [10. 알려진 제약](#10-알려진-제약)과 [11. 검증 기록](#11-검증-기록)을 참고하세요.
+> 기준: mc-iam-manager **0.7.4**, mc-web-console develop(0.7.5 이후). 0.7.1 이하와 다른 점은 [10. 알려진 제약](#10-알려진-제약)과 [11. 검증 기록](#11-검증-기록)을 참고하세요.
 >
 > 내부 운영자용 실무 절차서입니다. **모든 작업을 브라우저에서** 할 수 있게 썼습니다(Keycloak Admin Console, AWS 콘솔, mc-web-console, 브라우저 개발자 도구). CLI로 하는 방법은 각 단계의 "CLI로 할 때"를 펼쳐 보세요.
 > 개념·엔티티·API 전체 목록은 [CSP Integration](CSP-Integration)을 참고하세요. 이 문서는 **AWS + OIDC**를 기준으로 쓰고, 다른 CSP는 [CSP별 차이](#8-csp별-차이)에 차이점만 정리합니다. AWS SAML은 [AWS SAML 구성 절차](CSP-AWS-SAML-Guide-ko)에 따로 있습니다.
@@ -81,7 +81,7 @@ mc-web-console 화면이 없는 작업은 **❌ 화면 없음**, 화면은 있�
 
 ### 개발자 도구에서 API 호출하기
 
-IdP Config 등록 등 일부 작업은 mc-web-console에 화면이 없어 mc-iam-manager API를 직접 불러야 합니다. Swagger UI(`/swagger/index.html`)도 인증 헤더를 요구해 브라우저로 바로 열리지 않으므로, 아래처럼 **브라우저 개발자 도구 콘솔**을 씁니다.
+IdP Config 등록 등 일부 작업은 mc-web-console에 화면이 없어 mc-iam-manager API를 직접 불러야 합니다. 아래처럼 **브라우저 개발자 도구 콘솔**을 쓰거나, Swagger UI(`<IAM_URL>/swagger/index.html`)의 Authorize에 토큰을 넣고 호출합니다.
 
 1. 새 탭에서 `<IAM_URL>/readyz`를 엽니다(mc-iam-manager와 같은 주소여야 CORS 문제가 없습니다).
 2. F12 → **Console** 탭에 아래 도우미를 붙여 넣고 Enter. Chrome이 붙여넣기를 막으면 안내대로 `allow pasting`을 먼저 입력합니다.
@@ -817,19 +817,18 @@ GCP SAML은 Keycloak SAML 클라이언트 ID가 **WIF Provider 리소스 경로�
 
 ## 10. 알려진 제약
 
-### 10-1. 현재 (mc-iam-manager develop 0.7.4 예정, mc-web-console develop 0.7.5 예정)
+### 10-1. 현재 (mc-iam-manager 0.7.4, mc-web-console develop(0.7.5 이후))
 
 | # | 제약 | 영향 | 우회 |
 |---|---|---|---|
 | 1 | mc-web-console **v0.7.5까지** CSP Roles 화면의 정책 추가는 요청 필드가 서버와 다르고, 해제(Unbind)는 요청을 보내지 않음. develop에서 고쳐졌지만([#330](https://github.com/MZC-CSC/mc-web-console/pull/330)) 2026-11-30 기준으로 배포된 버전에는 없음 | 추가는 400. 해제는 성공 알림이 나와도 **정책이 AWS에 그대로 남음** | 5-2 API |
 | 2 | mc-web-console에 IdP Config 등록, `cspIdpConfigId`·SAML 클라이언트 ID 입력, 진단·readiness·신뢰 정책 점검 화면 없음. CSP Accounts의 Credential Data 예시가 실제 입력값과 다름 | 화면만으로는 일부 작업 불가 | 개발자 도구에서 API |
 | 3 | mc-web-console CSP Accounts의 계정 Validate가 결과에 문제가 있어도 성공처럼 보일 수 있음 | 실패를 놓침 | 응답의 `valid`·`results[].trustPolicy`를 직접 확인(7-3) |
-| 5 | 정책 동기화(`POST /api/csp-policies/sync`)와 DB에 문서가 없는 정책의 문서 조회(`GET /api/csp-policies/id/{id}/document`)는 계정에 `role_arn`이 있는 활성 OIDC IdP Config가 정확히 1개 있어야 함(SAML·SECRET_KEY는 쓰지 않음) | 없거나 2개 이상이면 `400 invalid_request` | 오류 메시지의 안내대로 IdP Config를 정리(비활성화하기 전에 소속 CSP Role 확인) |
+| 5 | 정책 동기화(`POST /api/csp-policies/sync`)와 DB에 문서가 없는 정책의 문서 조회(`GET /api/csp-policies/id/{id}/document`)는 쓸 관리용 IdP Config를 정할 수 있어야 함. 계정 규칙: `role_arn`이 있는 활성 OIDC 1개, 없으면 관리용 값이 모두 있는 활성 SAML 1개(SECRET_KEY는 쓰지 않음). 문서 조회는 정책이 연결된 Role의 Config를 먼저 봄 | 정할 수 없으면 `400 invalid_request` | 오류 메시지의 안내대로 IdP Config를 정리(비활성화하기 전에 소속 CSP Role 확인) |
 | 6 | IdP Config 연결 테스트(`/test`)는 AWS OIDC·SECRET_KEY만 지원 | SAML·GCP·Azure는 "not implemented" | 7-3 진단 |
 | 7 | SAML 발급의 STS 세션 이름이 플랫폼 관리자 계정 이름 | CloudTrail만으로 사용자 구분 불가 | mc-iam-manager 로그와 대조 |
-| 8 | Swagger UI(`/swagger/index.html`)가 인증 헤더 없이는 401 | 브라우저에서 바로 열리지 않음 | 개발자 도구에서 API |
 
-4번은 현재 화면에서 재현되지 않아 뺐습니다. 나머지 번호는 바꾸지 않았습니다.
+4번은 현재 화면에서 재현되지 않아, 8번(Swagger UI 401)은 로그인 없이 열리게 바뀌어 뺐습니다. 나머지 번호는 바꾸지 않았습니다.
 
 ### 10-2. 해결된 제약 (0.7.1 기준이던 것)
 

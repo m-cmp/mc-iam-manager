@@ -49,7 +49,7 @@ func (h *OrganizationHandler) SetupInitialOrganizations(c echo.Context) error {
 
 // MigrateKeycloakGroupIdentifiers godoc
 // @Summary Keycloak 그룹 식별자 마이그레이션
-// @Description 각 조직의 Keycloak 그룹 식별자를 레거시 조직명 기준에서 유일성이 보장되는 organization_code 기준으로 이관합니다(IAM-BUG-029). 멱등성 보장 — 여러 번 호출해도 안전합니다.
+// @Description 각 조직의 Keycloak 그룹 식별자를 레거시 조직명 기준에서 유일성이 보장되는 organization_code 기준으로 이관합니다. 멱등성 보장 — 여러 번 호출해도 안전합니다.
 // @Tags organizations
 // @Produce json
 // @Success 200 {object} map[string]string

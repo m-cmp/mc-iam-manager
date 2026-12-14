@@ -136,7 +136,7 @@ Steps performed (see the `prod)` branch of [`installAll.sh`](https://github.com/
 3. Runs [`conf/mc-iam-manager/0_preset_prod.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_prod.sh) to render the HTTPS `nginx.conf` from `nginx.template.conf`. This step requires the Known issue 2 workaround.
 4. Restarts nginx.
 
-Certificate renewal is manual. See [Certificates](Certificates#renewal).
+Certificates are renewed automatically by cron. See [Certificates](Certificates#renewal).
 
 ## What runs
 

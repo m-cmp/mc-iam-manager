@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/Nerzal/gocloak/v13"
 	"github.com/m-cmp/mc-iam-manager/constants"
 	"github.com/m-cmp/mc-iam-manager/model"
+	"github.com/m-cmp/mc-iam-manager/repository"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -660,6 +662,24 @@ func TestGetTemporaryCredentials_NoCspRoleMapping(t *testing.T) {
 	assert.Equal(t, ErrNoCspRoleMappingFound, err)
 }
 
+// 매핑 대상 CspRole 이 2개 이상 → 임의로 고르지 않고 ErrAmbiguousCspRoleMapping 그대로 반환
+func TestGetTemporaryCredentials_AmbiguousCspRoleMapping(t *testing.T) {
+	svc := newCredServiceWithMocks(credServiceDeps{
+		aws:      &mockAwsCredService{},
+		gcp:      &mockGcpCredService{},
+		alibaba:  &mockAlibabaCredService{},
+		azure:    &mockAzureCredService{},
+		tencent:  &mockTencentCredService{},
+		ibm:      &mockIbmCredService{},
+		kc:       &mockKeycloakForCred{},
+		userRepo: &mockUserRepoForCred{role: stdUserRole()},
+		mapRepo:  &mockCspMappingRepo{mappingErr: repository.ErrAmbiguousCspRoleMapping},
+	})
+
+	_, err := svc.GetTemporaryCredentials(context.Background(), 1, "kc_user_id", req("aws", "OIDC"))
+	assert.ErrorIs(t, err, repository.ErrAmbiguousCspRoleMapping)
+}
+
 // TC-CRED-21: 미지원 CSP 타입 → ErrUnsupportedCspType
 func TestGetTemporaryCredentials_UnsupportedCspType(t *testing.T) {
 	svc := newCredServiceWithMocks(credServiceDeps{
@@ -677,4 +697,57 @@ func TestGetTemporaryCredentials_UnsupportedCspType(t *testing.T) {
 	_, err := svc.GetTemporaryCredentials(context.Background(), 1, "kc_user_id", req("unknown_csp", "OIDC"))
 	require.Error(t, err)
 	assert.Equal(t, ErrUnsupportedCspType, err)
+}
+
+// SAML 발급 사전 확인 Check 3 (IAM-TECH-045 M2): provider 없음(NoSuchEntity)이면 400 성격으로 중단, 그 밖의 확인 실패는 경고만 하고 발급
+func samlCheck3Service(aws *mockAwsCredService, verifyErr error) *CspCredentialService {
+	mapping := buildMapping(constants.AuthMethodSAML, idpArn, roleArn, model.AuthMethodSAML, nil)
+	mapping.CspRoles[0].ExtendedConfig = map[string]interface{}{"saml_client_id": idpArn}
+	return newCredServiceWithMocks(credServiceDeps{
+		aws:      aws,
+		gcp:      &mockGcpCredService{},
+		alibaba:  &mockAlibabaCredService{},
+		kc:       samlKC(),
+		userRepo: &mockUserRepoForCred{role: stdUserRole()},
+		mapRepo:  &mockCspMappingRepo{mapping: mapping},
+		verifier: &mockValAwsService{samlProviderErr: verifyErr},
+	})
+}
+
+func TestGetTemporaryCredentials_AWS_SAML_ProviderNotFoundStops(t *testing.T) {
+	aws := &mockAwsCredService{samlResult: awsSamlCred}
+	svc := samlCheck3Service(aws, &ProviderNotFoundError{Method: "SAML", ProviderArn: idpArn})
+	_, err := svc.GetTemporaryCredentials(context.Background(), 1, "kc_user_id", req("aws", "SAML"))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCspProviderNotFound)
+	assert.Contains(t, err.Error(), "saml_provider_arn")
+	assert.Contains(t, err.Error(), idpArn)
+	assert.Equal(t, 0, aws.samlCalls, "provider 가 없으면 AssumeRoleWithSAML 을 호출하지 않는다")
+}
+
+func TestGetTemporaryCredentials_AWS_SAML_ProviderNotFoundOtherArnWarnsOnly(t *testing.T) {
+	// 확인한 ARN(Config)이 실제 발급에 쓰는 ARN(CSP Role IDP Identifier)과 다르면 중단하지 않는다
+	aws := &mockAwsCredService{samlResult: awsSamlCred}
+	svc := samlCheck3Service(aws, &ProviderNotFoundError{Method: "SAML", ProviderArn: "arn:aws:iam::123456789012:saml-provider/other"})
+	cred, err := svc.GetTemporaryCredentials(context.Background(), 1, "kc_user_id", req("aws", "SAML"))
+	require.NoError(t, err)
+	assert.Equal(t, "ASIA_SAML", cred.AccessKeyId)
+}
+
+func TestGetTemporaryCredentials_AWS_SAML_ProviderCheckAccessDeniedContinues(t *testing.T) {
+	aws := &mockAwsCredService{samlResult: awsSamlCred}
+	svc := samlCheck3Service(aws, errors.New("the management role is not allowed to read provider: AccessDenied"))
+	cred, err := svc.GetTemporaryCredentials(context.Background(), 1, "kc_user_id", req("aws", "SAML"))
+	require.NoError(t, err, "확인 권한이 없으면 경고만")
+	assert.Equal(t, "ASIA_SAML", cred.AccessKeyId)
+	assert.Equal(t, 1, aws.samlCalls)
+}
+
+func TestGetTemporaryCredentials_AWS_SAML_ProviderCheckOKContinues(t *testing.T) {
+	aws := &mockAwsCredService{samlResult: awsSamlCred}
+	svc := samlCheck3Service(aws, nil)
+	cred, err := svc.GetTemporaryCredentials(context.Background(), 1, "kc_user_id", req("aws", "SAML"))
+	require.NoError(t, err)
+	assert.Equal(t, "ASIA_SAML", cred.AccessKeyId)
+	assert.Equal(t, 1, aws.samlCalls)
 }

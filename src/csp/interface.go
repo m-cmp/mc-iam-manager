@@ -52,18 +52,6 @@ type IAMClient interface {
 
 	// DetachRolePolicy IAM 역할에서 정책 분리
 	DetachRolePolicy(ctx context.Context, roleName string, policyArn string) error
-
-	// ListRolePolicies IAM 역할에 연결된 정책 목록 조회
-	ListRolePolicies(ctx context.Context, roleName string) ([]string, error)
-
-	// GetRolePolicy IAM 역할의 특정 정책 조회
-	GetRolePolicy(ctx context.Context, roleName string, policyName string) (*RolePolicy, error)
-
-	// PutRolePolicy IAM 역할에 정책 추가/수정
-	PutRolePolicy(ctx context.Context, roleName string, policyName string, policy *RolePolicy) error
-
-	// DeleteRolePolicy IAM 역할에서 정책 삭제
-	DeleteRolePolicy(ctx context.Context, roleName string, policyName string) error
 }
 
 // IAMClientConfig IAM 클라이언트 설정
@@ -111,73 +99,6 @@ type CredentialService interface {
 
 	// ValidateCredentials 자격 증명 유효성 검증
 	ValidateCredentials(ctx context.Context, credentials map[string]string) error
-
-	// GetCspType CSP 타입 반환
-	GetCspType() string
-}
-
-// PolicyDefinition 정책 정의
-type PolicyDefinition struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description,omitempty"`
-	PolicyDoc   map[string]interface{} `json:"policy_doc"`
-	Path        string                 `json:"path,omitempty"`
-	Tags        map[string]string      `json:"tags,omitempty"`
-}
-
-// PolicyInfo 정책 정보
-type PolicyInfo struct {
-	Arn             string                 `json:"arn"`
-	Name            string                 `json:"name"`
-	PolicyID        string                 `json:"policy_id"`
-	Description     string                 `json:"description,omitempty"`
-	PolicyDoc       map[string]interface{} `json:"policy_doc,omitempty"`
-	Path            string                 `json:"path,omitempty"`
-	DefaultVersion  string                 `json:"default_version,omitempty"`
-	AttachmentCount int                    `json:"attachment_count"`
-	IsAttachable    bool                   `json:"is_attachable"`
-	CreateDate      time.Time              `json:"create_date"`
-	UpdateDate      time.Time              `json:"update_date"`
-}
-
-// PolicyFilter 정책 조회 필터
-type PolicyFilter struct {
-	Scope           string `json:"scope,omitempty"`           // All, AWS, Local
-	PathPrefix      string `json:"path_prefix,omitempty"`     // 경로 접두사
-	PolicyUsageType string `json:"policy_usage_type,omitempty"` // PermissionsPolicy, PermissionsBoundary
-	OnlyAttached    bool   `json:"only_attached,omitempty"`   // 연결된 정책만
-	MaxItems        int    `json:"max_items,omitempty"`
-	Marker          string `json:"marker,omitempty"`
-}
-
-// PolicyManager CSP 정책 관리 인터페이스
-type PolicyManager interface {
-	// CreatePolicy 정책 생성
-	CreatePolicy(ctx context.Context, policy *PolicyDefinition) (*PolicyInfo, error)
-
-	// GetPolicy 정책 조회
-	GetPolicy(ctx context.Context, policyArn string) (*PolicyInfo, error)
-
-	// GetPolicyDocument 정책 문서 조회
-	GetPolicyDocument(ctx context.Context, policyArn string, versionId string) (map[string]interface{}, error)
-
-	// UpdatePolicy 정책 수정 (새 버전 생성)
-	UpdatePolicy(ctx context.Context, policyArn string, policy *PolicyDefinition) (*PolicyInfo, error)
-
-	// DeletePolicy 정책 삭제
-	DeletePolicy(ctx context.Context, policyArn string) error
-
-	// ListPolicies 정책 목록 조회
-	ListPolicies(ctx context.Context, filter *PolicyFilter) ([]*PolicyInfo, string, error)
-
-	// AttachPolicyToRole 역할에 정책 연결
-	AttachPolicyToRole(ctx context.Context, roleName, policyArn string) error
-
-	// DetachPolicyFromRole 역할에서 정책 분리
-	DetachPolicyFromRole(ctx context.Context, roleName, policyArn string) error
-
-	// ListAttachedRolePolicies 역할에 연결된 정책 목록 조회
-	ListAttachedRolePolicies(ctx context.Context, roleName string) ([]*PolicyInfo, error)
 
 	// GetCspType CSP 타입 반환
 	GetCspType() string

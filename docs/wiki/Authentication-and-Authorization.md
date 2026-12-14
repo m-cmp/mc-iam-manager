@@ -146,7 +146,7 @@ Derived from [src/main.go](https://github.com/m-cmp/mc-iam-manager/blob/main/src
 | `/api/csp-accounts`, `/api/csp-idp-configs`, `/api/csp-policies` | `R` | writes, validate, test, activate/deactivate, sync, attach/detach `Admin` |
 | `/api/organizations`, `/api/groups` | `W` | — |
 | `/api/csp/iam` | `Admin` | — |
-| `/swagger/*` | Token (not in skip list) | — |
+| `/swagger/*` | none (route removed with `MC_IAM_MANAGER_SWAGGER_ENABLED=false`) | — |
 
 ## Workspace Ticket (UMA RPT)
 
@@ -186,6 +186,5 @@ Most step failures are logged and ignored; the call still returns 200. The setup
 
 ## Known Caveats
 
-- `/swagger/*` is not in the skip list, so the Swagger UI also requires a Bearer token.
 - `WorkspaceRoleMiddleware` and the `IssueWorkspaceTicket` service method it calls are placeholders (the latter returns a synthetic ticket and is marked TODO); the `WorkspaceTicket` model is not part of `AutoMigrate`.
 - The workspace-ticket handler loads the user's roles across **all** workspaces (`GetUserWorkspaceRoles(userID, 0)`) and formats scopes with Go `%v`, which does not produce a JSON array.

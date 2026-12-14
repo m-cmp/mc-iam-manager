@@ -23,6 +23,9 @@ type RoleHandler struct {
 	keycloakService service.KeycloakService
 	menuService     *service.MenuService
 	cspRoleService  *service.CspRoleService
+	// cspPolicyService CspRole 삭제(정책 해제·AWS Role 삭제)에 쓴다 (IAM-BUG-057)
+	cspPolicyService *service.CspPolicyService
+	samlPairs        *service.SamlPairService
 }
 
 // NewRoleHandler create new RoleHandler instance
@@ -32,12 +35,15 @@ func NewRoleHandler(db *gorm.DB) *RoleHandler {
 	keycloakService := service.NewKeycloakService()
 	menuService := service.NewMenuService(db)
 	cspRoleService := service.NewCspRoleService(db, keycloakService)
+	cspPolicyService := service.NewCspPolicyService(db, service.NewCspIdpConfigService(db, keycloakService))
 	return &RoleHandler{
-		roleService:     roleService,
-		userService:     userService,
-		keycloakService: keycloakService,
-		menuService:     menuService,
-		cspRoleService:  cspRoleService,
+		samlPairs:        service.NewSamlPairService(db),
+		roleService:      roleService,
+		userService:      userService,
+		keycloakService:  keycloakService,
+		menuService:      menuService,
+		cspRoleService:   cspRoleService,
+		cspPolicyService: cspPolicyService,
 	}
 }
 
@@ -93,6 +99,11 @@ func (h *RoleHandler) CreateRole(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 
+	// 예약된 realm 역할 이름(platformAdmin 등)으로 Master Role 을 만들 수 없다 (IAM-BUG-055)
+	if err := checkReservedRoleName(req.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+
 	// Create RoleMaster
 	role := &model.RoleMaster{
 		Name:        req.Name,
@@ -107,57 +118,24 @@ func (h *RoleHandler) CreateRole(c echo.Context) error {
 		})
 	}
 
-	// 1. Create CSP roles first (external API calls required, so handle outside transaction)
-	createdCspRoles := make([]model.CreateCspRoleRequest, 0)
-	if len(req.CspRoles) > 0 {
-		log.Printf("cspRoles requested: %v", req.CspRoles)
-		for _, cspRole := range req.CspRoles {
-			// TODO: Extract CSPRoleName logic to a function
-			if cspRole.CspRoleName == "" {
-				cspRoleName := constants.CspRoleNamePrefix + req.Name // Create cspRoleName by adding prefix to roleName
-				cspRole.CspRoleName = cspRoleName
-			}
-
-			if !strings.HasPrefix(cspRole.CspRoleName, constants.CspRoleNamePrefix) {
-				cspRole.CspRoleName = constants.CspRoleNamePrefix + cspRole.CspRoleName
-			}
-
-			log.Printf("cspRole requested: %v", cspRole)
-			// Create or update CSP role
-			createdCspRole, err := h.cspRoleService.CreateOrUpdateCspRole(&cspRole)
-			if err != nil {
-				return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to create/update CSP role: %v", err)})
-			}
-
-			// Store created CSP role information
-			// AuthMethod는 요청 원본(cspRole)에서 그대로 전달 — 누락 시 CreateRoleWithAllDependencies가
-			// OIDC로 기본 반영하지만, SAML 등으로 생성된 CSP 역할은 그 값이 매핑에도 반영되어야 한다.
-			createdCspRoles = append(createdCspRoles, model.CreateCspRoleRequest{
-				ID:          util.UintToString(createdCspRole.ID),
-				CspRoleName: createdCspRole.Name,
-				CspType:     createdCspRole.CspType,
-				AuthMethod:  cspRole.AuthMethod,
-			})
-		}
+	// 대상 CSP Role 요청 값은 Master Role 저장 전에 검사한다 (cspRoleName 이 비면 400, IAM-BUG-043)
+	if err := precheckCspRoleRequests(req.RoleTypes, req.CspRoles); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 
-	// // Convert MenuIDs from string to uint
-	// menuIDs := make([]uint, 0)
-	// for _, menuIDStr := range req.MenuIDs {
-	// 	menuID, err := util.StringToUint(menuIDStr)
-	// 	if err != nil {
-	// 		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Invalid menu ID format: %s", menuIDStr)})
-	// 	}
-	// 	menuIDs = append(menuIDs, menuID)
-	// }
-
-	// 2. Create role and all dependencies together in transaction
-	createdRole, err := h.roleService.CreateRoleWithAllDependencies(role, roleSubs, req.MenuIDs, createdCspRoles, req.Description)
+	// 1. Master Role 을 먼저 저장한다 (대상 CSP Role 처리 결과와 관계없이)
+	createdRole, err := h.roleService.CreateRoleWithAllDependencies(role, roleSubs, req.MenuIDs, nil, req.Description)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
 
-	return c.JSON(http.StatusCreated, createdRole)
+	// 2. 대상 CSP Role 을 항목별로 확정·매핑한다. 실패한 항목은 매핑만 빠지고 cspRoleResults·warnings 로 알린다
+	resp := newRoleSaveResponse(createdRole)
+	if len(req.CspRoles) > 0 {
+		h.applyCspRoleTargets(createdRole.ID, req.CspRoles, nil, false, req.Description, resp)
+	}
+
+	return c.JSON(http.StatusCreated, resp)
 }
 
 // @Summary Get role by ID
@@ -270,6 +248,18 @@ func (h *RoleHandler) UpdateRole(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Input validation failed: %v", err)})
 	}
 
+	// 예약어로 이름을 바꾸거나 admin Master Role 이름을 바꿀 수 없다 (IAM-BUG-055)
+	current, err := h.roleService.GetRoleByID(roleIdInt, "")
+	if err != nil || current == nil {
+		return c.JSON(http.StatusNotFound, map[string]string{"error": "역할을 찾을 수 없습니다"})
+	}
+	if err := checkRoleRename(current.Name, req.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+	if err := precheckCspRoleRequests(req.RoleTypes, req.CspRoles); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+
 	role := model.RoleMaster{
 		ID:          roleIdInt,
 		Name:        req.Name,
@@ -304,70 +294,24 @@ func (h *RoleHandler) UpdateRole(c echo.Context) error {
 		}
 	}
 
-	// TODO : Same logic exists in createRole. Remove duplicate code.
-	if len(req.CspRoles) > 0 {
-		// Delete existing mappings
-		if err := h.roleService.DeleteRoleCspRoleMappingsByRoleId(roleIdInt); err != nil {
-			log.Printf("Failed to delete role csp mappings - ID: %d, error: %v", roleIdInt, err)
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to delete role csp mappings: %v", err)})
+	// 대상 CSP Role 은 바뀐 부분만 반영한다: 그대로인 매핑은 유지, 새 항목은 확정 후 매핑, 요청에서 빠진 매핑은 해제.
+	// cspRoles 를 보내지 않으면(빈 배열 포함) 기존 매핑을 건드리지 않는다.
+	// roleTypes 에서 csp 가 빠지면(csp Sub 가 없어지면) CSP 매핑을 모두 해제한다.
+	resp := newRoleSaveResponse(updatedRole)
+	if !hasRoleType(req.RoleTypes, constants.RoleTypeCSP) {
+		if err := h.unmapAllCspRoles(roleIdInt, resp); err != nil {
+			return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to remove role csp mappings: %v", err)})
 		}
-
-		for _, cspRole := range req.CspRoles {
-			// Use existing csp role if available, otherwise create new one
-			if cspRole.CspRoleName == "" {
-				cspRoleName := constants.CspRoleNamePrefix + req.Name // Create cspRoleName by adding prefix to roleName
-				cspRole.CspRoleName = cspRoleName
-			}
-
-			if !strings.HasPrefix(cspRole.CspRoleName, constants.CspRoleNamePrefix) {
-				cspRole.CspRoleName = constants.CspRoleNamePrefix + cspRole.CspRoleName
-			}
-
-			// Check if CSP role exists
-			exists, err := h.cspRoleService.ExistCspRoleByNameAndType(cspRole.CspRoleName, cspRole.CspType)
-			if err != nil {
-				return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to check CSP role existence: %v", err)})
-			}
-
-			if exists {
-				// Get ID if existing CSP role exists
-				existingCspRole, err := h.cspRoleService.GetCspRoleByName(cspRole.CspRoleName, cspRole.CspType)
-				if err != nil {
-					return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to retrieve CSP role: %v", err)})
-				}
-				cspRole.ID = util.UintToString(existingCspRole.ID)
-			} else {
-				log.Printf("cspRole requested: %v", cspRole)
-				// Create or update CSP role (mapping is handled together)
-				newCspRole, err := h.cspRoleService.CreateOrUpdateCspRole(&cspRole)
-				if err != nil {
-					return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to update CSP role: %v", err)})
-				}
-				cspRole.ID = util.UintToString(newCspRole.ID)
-			}
-
-			// Create new mapping
-			// AuthMethod가 비어있으면 CreateRoleCspRoleMapping(repository)이 OIDC로 기본 반영한다.
-			roleCspRoleMappingRequest := &model.CreateRoleMasterCspRoleMappingRequest{
-				RoleID:      roleId,
-				CspRoleID:   cspRole.ID,
-				AuthMethod:  cspRole.AuthMethod,
-				Description: req.Description,
-			}
-
-			err = h.roleService.AddCspRolesMapping(roleCspRoleMappingRequest)
-			if err != nil {
-				return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to assign role: %v", err)})
-			}
+	} else if len(req.CspRoles) > 0 {
+		existing, err := h.roleService.ListRoleCspMappings(roleIdInt)
+		if err != nil {
+			return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to list role csp mappings: %v", err)})
 		}
-		// if err := h.roleService.UpdateRoleCspRoleMappings(updatedRole.ID, req.CspRoles); err != nil {
-		// 	log.Printf("Failed to update role csp mappings - ID: %d, error: %v", id, err)
-		// 	return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to update role csp mappings: %v", err)})
-		// }
+		h.applyCspRoleTargets(roleIdInt, req.CspRoles, existing, true, req.Description, resp)
 	}
 
 	log.Printf("Successfully updated role - ID: %d", roleIdInt)
-	return c.JSON(http.StatusOK, updatedRole)
+	return c.JSON(http.StatusOK, resp)
 }
 
 // @Summary Delete role
@@ -478,6 +422,8 @@ func (h *RoleHandler) DeleteRole(c echo.Context) error {
 // @Param request body model.AssignRoleRequest true "Role Assignment Info"
 // @Success 200 {object} map[string]string
 // @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string "없는 사용자·워크스페이스·역할"
+// @Failure 409 {object} map[string]string "같은 워크스페이스 역할이 이미 할당됨"
 // @Failure 500 {object} map[string]string
 // @Security BearerAuth
 // @Router /api/roles/id/{roleId}/assign [post]
@@ -587,11 +533,17 @@ func (h *RoleHandler) AssignRole(c echo.Context) error {
 			log.Printf("Workspace ID missing - userID: %d, roleID: %s", userID, req.RoleID)
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "Workspace ID is required"})
 		}
-		if err := h.roleService.AssignWorkspaceRole(userID, workspaceID, roleID); err != nil {
+		result, err := h.roleService.AssignWorkspaceRole(userID, workspaceID, roleID, req.Replace)
+		if err != nil {
 			log.Printf("Failed to assign workspace role - userID: %d, workspaceID: %d, roleID: %s, error: %v",
 				userID, workspaceID, req.RoleID, err)
+			if code, body, ok := workspaceRoleAssignErrorResponse(err); ok {
+				return c.JSON(code, body)
+			}
 			return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to assign workspace role: %v", err)})
 		}
+		log.Printf("Successfully assigned role - userID: %d, roleID: %s, roleType: %s, action: %s", userID, req.RoleID, reqRoleType, result.Action)
+		return c.JSON(http.StatusOK, workspaceRoleAssignSuccessBody(fmt.Sprintf("%s role assigned successfully", reqRoleType), result))
 	}
 
 	log.Printf("Successfully assigned role - userID: %d, roleID: %s, roleType: %s", userID, req.RoleID, reqRoleType)
@@ -810,6 +762,11 @@ func (h *RoleHandler) CreatePlatformRole(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Input validation failed: %v", err)})
 	}
 
+	// 예약된 realm 역할 이름(platformAdmin 등)으로 Master Role 을 만들 수 없다 (IAM-BUG-055)
+	if err := checkReservedRoleName(req.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+
 	// Create RoleMaster
 	role := &model.RoleMaster{
 		Name:        req.Name,
@@ -864,6 +821,11 @@ func (h *RoleHandler) CreateWorkspaceRole(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Input validation failed: %v", err)})
 	}
 
+	// 예약된 realm 역할 이름(platformAdmin 등)으로 Master Role 을 만들 수 없다 (IAM-BUG-055)
+	if err := checkReservedRoleName(req.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+
 	// Create RoleMaster
 	role := &model.RoleMaster{
 		Name:        req.Name,
@@ -892,7 +854,8 @@ func (h *RoleHandler) CreateWorkspaceRole(c echo.Context) error {
 }
 
 // @Summary Create csp role
-// @Description Create a new csp role
+// @Description Create a new csp role. cspRoleName is required: surrounding spaces are removed, and "mciam-" is added unless the name already starts with it.
+// @Description For aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.
 // @Tags roles
 // @Accept json
 // @Produce json
@@ -900,6 +863,7 @@ func (h *RoleHandler) CreateWorkspaceRole(c echo.Context) error {
 // @Success 200 {object} map[string]string
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
+// @Failure 409 {object} map[string]string "management role (IdP Config role_arn) is protected"
 // @Security BearerAuth
 // @Router /api/roles/csp [post]
 // @Id createCspRole
@@ -918,7 +882,7 @@ func (h *RoleHandler) CreateCspRole(c echo.Context) error {
 
 	createdRole, err := h.cspRoleService.CreateCspRole(&req)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return c.JSON(cspRoleErrorStatus(err), map[string]string{"error": err.Error()})
 	}
 
 	return c.JSON(http.StatusCreated, createdRole)
@@ -927,6 +891,7 @@ func (h *RoleHandler) CreateCspRole(c echo.Context) error {
 // @Summary Update CSP role
 // @Description CspRole(mcmp_role_csp_roles) 레코드를 수정합니다. Name/Description/ExtendedConfig를 반영합니다.
 // @Description AWS의 경우 클라우드 측 리소스는 건드리지 않고 DB만 갱신합니다(SAML saml_client_id 등 설정용).
+// @Description extendedConfig.saml_client_id must not be the management SAML client (400). For a mapped AWS SAML role whose IdP config has saml_client_id, the user role pair is synced in Keycloak after the update; the response then also has samlPair and warnings.
 // @Tags roles
 // @Accept json
 // @Produce json
@@ -935,6 +900,7 @@ func (h *RoleHandler) CreateCspRole(c echo.Context) error {
 // @Success 200 {object} model.CspRole
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
+// @Failure 409 {object} map[string]string "management role (IdP Config role_arn) is protected"
 // @Security BearerAuth
 // @Router /api/roles/csp/id/{roleId} [put]
 // @Id updateCspRole
@@ -951,14 +917,21 @@ func (h *RoleHandler) UpdateCspRole(c echo.Context) error {
 	}
 
 	if err := h.cspRoleService.UpdateCspRole(roleIDInt, &req); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return c.JSON(cspRoleErrorStatus(err), map[string]string{"error": err.Error()})
 	}
 
 	updatedRole, err := h.cspRoleService.GetCspRoleByID(roleIDInt)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
-
+	// ARN·SAML 클라이언트가 바뀌었을 수 있으므로 사용자용 Role 쌍을 다시 맞춘다 (매핑이나 기록이 있을 때만, IAM-TECH-058)
+	if pair, warnings := h.syncSamlPair(roleIDInt); pair != nil || len(warnings) > 0 {
+		return c.JSON(http.StatusOK, struct {
+			*model.CspRole
+			SamlPair *model.SamlPairOutcome `json:"samlPair,omitempty"`
+			Warnings []string               `json:"warnings"`
+		}{updatedRole, pair, nonNilStrings(warnings)})
+	}
 	return c.JSON(http.StatusOK, updatedRole)
 }
 
@@ -1221,6 +1194,11 @@ func (h *RoleHandler) UpdatePlatformRole(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("입력값 검증 실패: %v", err)})
 	}
 
+	// 예약어로 이름을 바꾸거나 admin Master Role 이름을 바꿀 수 없다 (IAM-BUG-055)
+	if err := checkRoleRename(existing.Name, req.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+
 	role := model.RoleMaster{
 		ID:          roleIDInt,
 		Name:        req.Name,
@@ -1276,6 +1254,11 @@ func (h *RoleHandler) UpdateWorkspaceRole(c echo.Context) error {
 	if err := c.Validate(&req); err != nil {
 		log.Printf("workspace 역할 수정 입력값 검증 실패 - 에러: %v", err)
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("입력값 검증 실패: %v", err)})
+	}
+
+	// 예약어로 이름을 바꾸거나 admin Master Role 이름을 바꿀 수 없다 (IAM-BUG-055)
+	if err := checkRoleRename(existing.Name, req.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 
 	role := model.RoleMaster{
@@ -1334,6 +1317,11 @@ func (h *RoleHandler) UpdateCspRoleMaster(c echo.Context) error {
 	if err := c.Validate(&req); err != nil {
 		log.Printf("csp 역할 수정 입력값 검증 실패 - 에러: %v", err)
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("입력값 검증 실패: %v", err)})
+	}
+
+	// 예약어로 이름을 바꾸거나 admin Master Role 이름을 바꿀 수 없다 (IAM-BUG-055)
+	if err := checkRoleRename(existing.Name, req.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 
 	role := model.RoleMaster{
@@ -1470,17 +1458,25 @@ func (h *RoleHandler) DeleteWorkspaceRole(c echo.Context) error {
 }
 
 // @Summary Delete csp role
-// @Description CspRole(mcmp_role_csp_roles) 레코드를 삭제합니다. 이 레코드를 참조하는 RoleMaster-CspRole
-// @Description 매핑을 먼저 정리한 뒤 레코드를 삭제하며, AWS인 경우 실제 클라우드 Role도 함께 삭제합니다.
-// @Description RoleMaster/RoleSub(csp)는 건드리지 않습니다 — 그 삭제는 DeleteCspRoleMaster를 사용하세요.
+// @Description Delete a CSP role (mcmp_role_csp_roles). Role masters and their csp sub are kept (use DeleteCspRoleMaster for those).
+// @Description 1) The management role (IdP Config role_arn) is protected: 409 protected.
+// @Description 2) Policies attached through IAM are detached in AWS first. If a detach fails, the attachment is kept with aws_status=detach_failed and the response is 200 with result=detach_failed, bindingResults and warnings; the CSP role and its role master mappings are kept. Send the request again after fixing the cause.
+// @Description 3) Roles that IAM created in AWS (origin=created): if the AWS role has policies or instance profiles that IAM did not attach, 409 conflict with unmanagedAttachedPolicies, unmanagedInlinePolicies and instanceProfiles, and nothing is changed. Otherwise the AWS role is deleted (already deleted in AWS is fine). A missing list permission returns 502 csp_error with the permission name.
+// @Description 4) Roles that already existed in AWS (origin=registered or empty): the AWS role is kept and only the IAM registration is removed.
+// @Description 5) Role master mappings, policy mappings and the CSP role row are deleted in one transaction: 204.
+// @Description 6) The user SAML role pairs of the role are removed from Keycloak right before the AWS deletion. If that cleanup fails, the deletion continues and the response is 200 with result deleted and warnings. If the deletion fails afterwards, the error body has warnings: SAML issuance with this role fails until it is deleted again or POST /api/setup/keycloak-saml/role-pairs/sync restores the pair.
+// @Description 400 when the IdP config needed for AWS calls cannot be determined (set cspIdpConfigId with PUT /api/roles/csp/id/{roleId}).
 // @Tags roles
 // @Accept json
 // @Produce json
 // @Param roleId path string true "CSP Role ID"
 // @Success 204 "No Content"
-// @Failure 400 {object} map[string]string
-// @Failure 404 {object} map[string]string
-// @Failure 500 {object} map[string]string
+// @Success 200 {object} model.CspRoleDeleteResult "a policy detach failed; nothing else was deleted"
+// @Failure 400 {object} map[string]interface{}
+// @Failure 404 {object} map[string]interface{}
+// @Failure 409 {object} map[string]interface{} "management role, or the AWS role has policies or instance profiles that IAM did not attach"
+// @Failure 500 {object} map[string]interface{}
+// @Failure 502 {object} map[string]interface{}
 // @Security BearerAuth
 // @Router /api/roles/csp/id/{roleId} [delete]
 // @Id deleteCspRole
@@ -1488,35 +1484,26 @@ func (h *RoleHandler) DeleteCspRole(c echo.Context) error {
 	cspRoleIDInt, err := util.StringToUint(c.Param("roleId"))
 	if err != nil {
 		log.Printf("잘못된 csp 역할 ID 형식: %s", c.Param("roleId"))
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "잘못된 CSP Role ID 형식입니다"})
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "잘못된 CSP Role ID 형식입니다", "errorCode": "invalid_request"})
 	}
-
 	log.Printf("csp 역할 레코드 삭제 요청 - ID: %d", cspRoleIDInt)
 
-	existing, err := h.cspRoleService.GetCspRoleByID(cspRoleIDInt)
+	result, err := h.cspPolicyService.DeleteCspRole(cspRoleIDInt)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			log.Printf("csp 역할을 찾을 수 없음 - ID: %d", cspRoleIDInt)
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "해당 ID의 CSP 역할을 찾을 수 없습니다"})
-		}
-		log.Printf("csp 역할 조회 실패 - ID: %d, 에러: %v", cspRoleIDInt, err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("역할 조회 실패: %v", err)})
-	}
-	if existing == nil {
-		log.Printf("csp 역할을 찾을 수 없음 - ID: %d", cspRoleIDInt)
-		return c.JSON(http.StatusNotFound, map[string]string{"error": "해당 ID의 CSP 역할을 찾을 수 없습니다"})
-	}
-
-	if err := h.roleService.DeleteRoleCspRoleMappingsByCspRoleID(cspRoleIDInt); err != nil {
-		log.Printf("csp 역할 매핑 삭제 실패 - ID: %d, 에러: %v", cspRoleIDInt, err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("역할 매핑 삭제 실패: %v", err)})
-	}
-
-	if err := h.cspRoleService.DeleteCspRole(cspRoleIDInt); err != nil {
 		log.Printf("csp 역할 삭제 실패 - ID: %d, 에러: %v", cspRoleIDInt, err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("역할 삭제 실패: %v", err)})
+		if be, ok := service.AsPolicyBindingError(err); ok {
+			body := map[string]interface{}{"error": be.Msg, "errorCode": be.Code}
+			for k, v := range be.Details {
+				body[k] = v
+			}
+			return c.JSON(be.Status, body)
+		}
+		return c.JSON(http.StatusInternalServerError, map[string]interface{}{"error": err.Error(), "errorCode": "db_error"})
 	}
-
+	if result != nil {
+		log.Printf("csp 역할 삭제 중단(정책 해제 실패) - ID: %d", cspRoleIDInt)
+		return c.JSON(http.StatusOK, result)
+	}
 	log.Printf("csp 역할 레코드 삭제 성공 - ID: %d", cspRoleIDInt)
 	return c.NoContent(http.StatusNoContent)
 }
@@ -1547,6 +1534,11 @@ func (h *RoleHandler) CreateCspRoleMaster(c echo.Context) error {
 	if err := c.Validate(&req); err != nil {
 		log.Printf("Role creation input validation failed: %v", err)
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Input validation failed: %v", err)})
+	}
+
+	// 예약된 realm 역할 이름(platformAdmin 등)으로 Master Role 을 만들 수 없다 (IAM-BUG-055)
+	if err := checkReservedRoleName(req.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 
 	role := &model.RoleMaster{
@@ -1723,14 +1715,19 @@ func (h *RoleHandler) AssignPlatformRole(c echo.Context) error {
 		userID = uint(uid)
 	}
 
-	// RoleName이 없으면 DB에서 roleID로 조회
-	if req.RoleName == "" {
-		role, err := h.roleService.GetRoleByID(roleID, constants.RoleTypePlatform)
-		if err != nil || role == nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("역할 조회 실패 (roleId=%d): %v", roleID, err)})
-		}
-		req.RoleName = role.Name
+	// Keycloak 에 부여할 realm 역할 이름은 항상 DB roleId 의 이름을 쓴다 (IAM-BUG-055).
+	// 요청 roleName 을 그대로 쓰면 roleId 와 무관한 realm 역할(platformAdmin 등)을 부여할 수 있었다.
+	role, err := h.roleService.GetRoleByID(roleID, constants.RoleTypePlatform)
+	if err != nil || role == nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("역할 조회 실패 (roleId=%d): %v", roleID, err)})
 	}
+	if req.RoleName != "" && req.RoleName != role.Name {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("roleName %q does not match role %d (%q)", req.RoleName, roleID, role.Name)})
+	}
+	if err := checkReservedRoleName(role.Name); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+	req.RoleName = role.Name
 
 	// User 찾기
 	//user, err := h.userService.GetUserByUsername(c.Request().Context(), req.Username)
@@ -1897,23 +1894,32 @@ func (h *RoleHandler) RemovePlatformRole(c echo.Context) error {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "해당 역할을 찾을 수 없습니다"})
 	}
 
-	// DB에서 역할 제거
-	if err := h.roleService.RemovePlatformRole(userID, roleID); err != nil {
+	// kc_id 가 없으면 Keycloak 에서 회수됐는지 확인할 수 없으므로, 아무것도 바꾸기 전에 거절한다
+	if strings.TrimSpace(user.KcId) == "" {
+		log.Printf("[ERROR] RemovePlatformRole: user %d has no kc_id, nothing was changed", userID)
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "사용자의 kc_id 가 비어 있어 Keycloak 역할이 회수됐는지 확인할 수 없습니다. 아무것도 바꾸지 않았습니다. 사용자와 Keycloak 계정의 연결(kc_id)을 확인한 뒤 다시 시도하세요"})
+	}
+
+	// DB에서 역할 제거 (실패하면 Keycloak 을 바꾸지 않는다). 되돌릴 수 있게 지운 행을 받아 둔다
+	removed, err := h.roleService.TakePlatformRole(userID, roleID)
+	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("플랫폼 역할 제거 실패: %v", err)})
 	}
 
-	// Keycloak에서 역할 제거 (KC 유저가 없는 경우 404는 무시 — DB는 이미 정리됨)
-	if err := h.keycloakService.RemoveRealmRoleFromUser(c.Request().Context(), user.KcId, role.Name); err != nil {
-		if strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "User not found") {
-			log.Printf("[WARN] RemovePlatformRole: KC user not found (%s), skipping KC removal", user.KcId)
-		} else {
-			log.Printf("Failed to remove realm role from user: %v", err)
-			// DB 롤백을 위해 역할 재할당
-			if rollbackErr := h.roleService.AssignPlatformRole(userID, roleID); rollbackErr != nil {
-				log.Printf("Failed to rollback platform role removal: %v", rollbackErr)
+	// Keycloak에서 역할 제거. DB 배정이 없었어도 Keycloak 에는 남아 있을 수 있으므로 시도한다.
+	// 사용자가 없는 것을 확인했을 때만 건너뛴다 (오류 문자열로 판단하지 않는다)
+	if err := h.keycloakService.RemoveRealmRoleFromUser(c.Request().Context(), user.KcId, role.Name); errors.Is(err, service.ErrKeycloakUserNotFound) {
+		log.Printf("[WARN] RemovePlatformRole: KC user not found (%s), skipping KC removal", user.KcId)
+	} else if err != nil {
+		log.Printf("Failed to remove realm role from user: %v", err)
+		// 원래 있던 배정만 되돌린다 (없던 배정을 만들지 않는다)
+		if removed != nil {
+			if rollbackErr := h.roleService.RestorePlatformRole(removed); rollbackErr != nil {
+				log.Printf("[ERROR] RemovePlatformRole: rollback failed (user %d, role %d): the role was removed from the DB but may remain in Keycloak: %v", userID, roleID, rollbackErr)
+				return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Keycloak 역할 제거에 실패했고 DB 배정도 되돌리지 못했습니다. DB 에서는 제거됐지만 Keycloak 에는 역할이 남아 있을 수 있으니 확인하세요"})
 			}
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("키클로크 역할 제거 실패: %v", err)})
 		}
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("키클로크 역할 제거 실패: %v", err)})
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "플랫폼 역할이 성공적으로 제거되었습니다"})
@@ -1926,7 +1932,9 @@ func (h *RoleHandler) RemovePlatformRole(c echo.Context) error {
 // @Produce json
 // @Param request body model.AssignWorkspaceRoleRequest true "Workspace Role Assignment Info"
 // @Success 200 {object} map[string]string
-// @Failure 400 {object} map[string]string
+// @Failure 400 {object} map[string]string "요청 형식 오류, workspace 유형이 아닌 역할"
+// @Failure 404 {object} map[string]string "없는 사용자·워크스페이스·역할"
+// @Failure 409 {object} map[string]string "같은 역할이 이미 할당됨"
 // @Failure 500 {object} map[string]string
 // @Security BearerAuth
 // @Router /api/roles/assign/workspace-role [post]
@@ -2001,12 +2009,15 @@ func (h *RoleHandler) AssignWorkspaceRole(c echo.Context) error {
 	}
 
 	// 역할 할당
-	err := h.roleService.AssignWorkspaceRole(userID, workspaceID, roleID)
+	result, err := h.roleService.AssignWorkspaceRole(userID, workspaceID, roleID, req.Replace)
 	if err != nil {
+		if code, body, ok := workspaceRoleAssignErrorResponse(err); ok {
+			return c.JSON(code, body)
+		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("역할 할당 실패: %v", err)})
 	}
 
-	return c.JSON(http.StatusOK, map[string]string{"message": "역할이 성공적으로 할당되었습니다"})
+	return c.JSON(http.StatusOK, workspaceRoleAssignSuccessBody("역할이 성공적으로 할당되었습니다", result))
 }
 
 // @Summary Remove workspace role
@@ -2101,6 +2112,7 @@ func (h *RoleHandler) RemoveWorkspaceRole(c echo.Context) error {
 
 // @Summary Create role-CSP role mapping
 // @Description Create a new mapping between role and CSP role
+// @Description For an AWS SAML CSP role whose IdP config has saml_client_id, the user role pair is also added to Keycloak. The mapping is saved even if Keycloak fails; the body then has samlPair (status applied | failed) and warnings.
 // @Tags roles
 // @Accept json
 // @Produce json
@@ -2108,6 +2120,7 @@ func (h *RoleHandler) RemoveWorkspaceRole(c echo.Context) error {
 // @Success 201 {object} model.RoleMasterCspRoleMappingRequest
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
+// @Failure 409 {object} map[string]string "management role (IdP Config role_arn) is protected"
 // @Security BearerAuth
 // @Router /api/roles/csp-roles [post]
 // @Id addCspRoleMappings
@@ -2149,6 +2162,19 @@ func (h *RoleHandler) AddCspRoleMappings(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "해당 역할이 CSP 역할에 정의 되어 있지 않습니다"})
 	}
 
+	// 관리용 Role(IdP Config role_arn)은 사용자 매핑 대상이 아니다 (409)
+	if err := h.cspRoleService.GuardCspRoleNotManagementRole(cspRole, "mapped"); err != nil {
+		return c.JSON(cspRoleErrorStatus(err), map[string]string{"error": err.Error()})
+	}
+
+	// 대상 CspRole 이 발급에 쓸 수 있는 상태인지 확인 (소속 IdP Config, 인증 방식·CSP 타입 일치, idp/iam identifier)
+	if err := h.cspRoleService.ValidateCspRoleForMapping(cspRole.ID, req.AuthMethod, string(req.CspType)); err != nil {
+		if service.IsCspRoleRequestError(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		}
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("CSP 역할 검증 실패: %v", err)})
+	}
+
 	// 해당 역할이 할당 되어 있는지 확인
 	isAssigned, err := h.roleService.IsAssignedRole(0, roleIDInt, constants.RoleTypeCSP)
 	if err != nil {
@@ -2184,7 +2210,12 @@ func (h *RoleHandler) AddCspRoleMappings(c echo.Context) error {
 	}
 
 	log.Printf("Master 역할-CSP 역할 매핑 생성 성공 - ID: %d", roleIDInt)
-	return c.JSON(http.StatusCreated, map[string]string{"message": "Master 역할-CSP 역할 매핑 생성 성공"})
+	body := map[string]interface{}{"message": "Master 역할-CSP 역할 매핑 생성 성공"}
+	// 서비스 계정 방식의 SAML Role 이면 사용자용 Role 쌍을 반영한다. 실패해도 매핑은 성공이고 samlPair·warnings 로 알린다 (IAM-TECH-058)
+	if pair, warnings := h.syncSamlPair(cspRole.ID); pair != nil || len(warnings) > 0 {
+		body["samlPair"], body["warnings"] = pair, nonNilStrings(warnings)
+	}
+	return c.JSON(http.StatusCreated, body)
 }
 
 // @Summary Delete workspace role-CSP role mapping
@@ -2295,7 +2326,8 @@ func (h *RoleHandler) GetCspRoleMappings(c echo.Context) error {
 }
 
 // @Summary Create multiple csp roles
-// @Description Create multiple new csp roles
+// @Description Create multiple new csp roles. The name rules are the same as for POST /api/roles/csp. All names are checked first: if any name is invalid, 400 is returned and none of the items are processed.
+// @Description Other errors stop at the failing item; items processed before it are kept.
 // @Tags roles
 // @Accept json
 // @Produce json
@@ -2303,6 +2335,7 @@ func (h *RoleHandler) GetCspRoleMappings(c echo.Context) error {
 // @Success 201 {array} model.CspRole
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
+// @Failure 409 {object} map[string]string "management role (IdP Config role_arn) is protected"
 // @Security BearerAuth
 // @Router /api/roles/csp/batch [post]
 // @Id createCspRoles
@@ -2321,7 +2354,7 @@ func (h *RoleHandler) CreateCspRoles(c echo.Context) error {
 
 	createdRoles, err := h.cspRoleService.CreateCspRoles(&req)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return c.JSON(cspRoleErrorStatus(err), map[string]string{"error": err.Error()})
 	}
 
 	return c.JSON(http.StatusCreated, createdRoles)
@@ -2520,4 +2553,50 @@ func (h *RoleHandler) GetRoleMasterMappings(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, mappings)
+}
+
+// workspaceRoleAssignErrorResponse 직접 배정 오류를 HTTP 상태·본문으로 바꾼다 (구분 못 하면 false → 500).
+// 409 는 errorCode 로 구분한다: already_assigned(같은 역할), role_conflict(다른 역할, currentRole 포함 — replace=true 로 교체)
+func workspaceRoleAssignErrorResponse(err error) (int, map[string]interface{}, bool) {
+	body := map[string]interface{}{"error": err.Error()}
+	var conflict *service.WorkspaceRoleConflictError
+	switch {
+	case errors.As(err, &conflict):
+		body["errorCode"] = "role_conflict"
+		body["currentRole"] = map[string]interface{}{"roleId": conflict.CurrentRoleID, "roleName": conflict.CurrentRoleName}
+		return http.StatusConflict, body, true
+	case errors.Is(err, service.ErrWorkspaceRoleAlreadyAssigned):
+		body["errorCode"] = "already_assigned"
+		return http.StatusConflict, body, true
+	case errors.Is(err, service.ErrWorkspaceNotFound):
+		body["errorCode"] = "workspace_not_found"
+		return http.StatusNotFound, body, true
+	case errors.Is(err, service.ErrUserNotFound):
+		body["errorCode"] = "user_not_found"
+		return http.StatusNotFound, body, true
+	case errors.Is(err, service.ErrRoleNotFound):
+		body["errorCode"] = "role_not_found"
+		return http.StatusNotFound, body, true
+	case errors.Is(err, service.ErrNotWorkspaceRole):
+		body["errorCode"] = "not_workspace_role"
+		return http.StatusBadRequest, body, true
+	}
+	return 0, nil, false
+}
+
+// workspaceRoleAssignSuccessBody 직접 배정 성공 본문: 기존 message 에 action·roleId·roleName·previousRoleId·warnings 추가
+func workspaceRoleAssignSuccessBody(message string, r *service.WorkspaceRoleAssignResult) map[string]interface{} {
+	body := map[string]interface{}{
+		"message":  message,
+		"action":   r.Action,
+		"roleId":   r.RoleID,
+		"roleName": r.RoleName,
+	}
+	if r.PreviousRoleID != nil {
+		body["previousRoleId"] = *r.PreviousRoleID
+	}
+	if len(r.Warnings) > 0 {
+		body["warnings"] = r.Warnings
+	}
+	return body
 }

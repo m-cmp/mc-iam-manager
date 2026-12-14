@@ -33,6 +33,7 @@ Found by searching `os.Getenv` under [`src/`](https://github.com/m-cmp/mc-iam-ma
 |---|---|---|---|---|
 | `MC_IAM_MANAGER_PORT` | `5000` | Optional | HTTP listen port. Also used by compose for the published port and the health check. | [`src/main.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/main.go) |
 | `MC_IAM_MANAGER_DEBUG` | `false` | Optional | Echo debug mode. When `true`, error responses include internal error strings from the DB and Keycloak. Local development only. | [`src/config/debug.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/config/debug.go) |
+| `MC_IAM_MANAGER_SWAGGER_ENABLED` | `true` | Optional | Serve Swagger UI at `/swagger/index.html` without a login. `false` removes the route. | [`src/main.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/main.go) |
 
 ### Database
 

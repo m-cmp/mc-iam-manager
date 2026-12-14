@@ -8,6 +8,7 @@ import (
 	"github.com/m-cmp/mc-iam-manager/model"
 	"github.com/m-cmp/mc-iam-manager/util"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // RoleRepository 역할 관리 레포지토리
@@ -283,8 +284,11 @@ func (r *RoleRepository) UpdateRoleWithSubs(role model.RoleMaster, roleTypes []c
 func (r *RoleRepository) UpdateRoleWithSubsWithTx(tx *gorm.DB, role model.RoleMaster, roleTypes []constants.IAMRoleType) (*model.RoleMaster, error) {
 	var updatedRole *model.RoleMaster
 
-	// 1. 역할 마스터 수정
-	if err := tx.Save(&role).Error; err != nil {
+	// 1. 역할 마스터 수정 — 요청으로 바꾸는 이름·설명·상위 역할만 갱신한다.
+	// Save 는 모든 컬럼을 쓰므로 요청에 없는 created_at 이 0001-01-01 로, predefined 가 false 로 덮어써졌다
+	if err := tx.Model(&model.RoleMaster{}).Where("id = ?", role.ID).
+		Select("name", "description", "parent_id").
+		Updates(map[string]interface{}{"name": role.Name, "description": role.Description, "parent_id": role.ParentID}).Error; err != nil {
 		return nil, fmt.Errorf("역할 수정 실패: %w", err)
 	}
 
@@ -325,6 +329,24 @@ func (r *RoleRepository) AssignPlatformRole(userID, roleID uint) error {
 func (r *RoleRepository) RemovePlatformRole(userID, roleID uint) error {
 	return r.db.Where("user_id = ? AND role_id = ?", userID, roleID).
 		Delete(&model.UserPlatformRole{}).Error
+}
+
+// TakePlatformRole 플랫폼 역할 배정을 지우고, 지운 행을 그대로 돌려준다 (없었으면 nil).
+// 조회와 삭제를 나누지 않고 한 문장으로 처리해, 그 사이의 다른 요청 때문에 되돌릴 값이 달라지지 않게 한다
+func (r *RoleRepository) TakePlatformRole(userID, roleID uint) (*model.UserPlatformRole, error) {
+	var removed []model.UserPlatformRole
+	if err := r.db.Clauses(clause.Returning{}).Where("user_id = ? AND role_id = ?", userID, roleID).Delete(&removed).Error; err != nil {
+		return nil, err
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	return &removed[0], nil
+}
+
+// RestorePlatformRole 지운 배정을 생성 시각까지 그대로 되돌린다. 그 사이 새 배정이 생겼으면 덮어쓰지 않는다
+func (r *RoleRepository) RestorePlatformRole(row *model.UserPlatformRole) error {
+	return r.db.Omit(clause.Associations).Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error
 }
 
 // AssignWorkspaceRole 워크스페이스 역할 할당
@@ -835,19 +857,6 @@ func (r *RoleRepository) FindRoleSubByRoleIDAndType(roleID uint, roleType consta
 	return &roleSub, nil
 }
 
-// FindDefaultWorkspaceRole 기본 워크스페이스 역할 조회
-func (r *RoleRepository) FindDefaultWorkspaceRole() (*model.RoleMaster, error) {
-	var role model.RoleMaster
-	err := r.db.Where("name = ?", "workspace_user").
-		Joins("JOIN mcmp_role_subs ON mcmp_role_masters.id = mcmp_role_subs.role_id").
-		Where("mcmp_role_subs.role_type = ?", constants.RoleTypeWorkspace).
-		First(&role).Error
-	if err != nil {
-		return nil, err
-	}
-	return &role, nil
-}
-
 // CheckUserInWorkspace 사용자가 워크스페이스에 속해있는지 확인
 func (r *RoleRepository) CheckUserInWorkspace(workspaceID, userID uint) (bool, error) {
 	var count int64
@@ -1164,25 +1173,15 @@ func (r *RoleRepository) FindEffectivePlatformRoles(userID uint) ([]model.RoleMa
 	return roles, nil
 }
 
-// FindEffectiveWorkspaceRoles 사용자의 유효 워크스페이스 역할 목록 조회 (직접 할당 + 그룹 상속 통합, 중복 제거)
+// FindEffectiveWorkspaceRoles 사용자의 유효 워크스페이스 역할 목록 조회 (직접 할당 + 그룹 상속 통합, 중복 제거).
+// (워크스페이스, 역할) 마다 한 행이고, 행마다 출처(source·group_id)와 그 워크스페이스의 결정 결과
+// (is_effective·effective_role·group_roles·overridden)를 싣는다. 결정 규칙은 resolveWorkspaceRoles 참고.
 func (r *RoleRepository) FindEffectiveWorkspaceRoles(userID uint) ([]model.EffectiveWorkspaceRole, error) {
-	var roles []model.EffectiveWorkspaceRole
-	err := r.db.Raw(`
-		SELECT DISTINCT uwr.workspace_id, w.name AS workspace_name, uwr.role_id, rm.name AS role_name
-		FROM (
-			SELECT workspace_id, role_id FROM mcmp_user_workspace_roles WHERE user_id = ?
-			UNION
-			SELECT gwr.workspace_id, gwr.role_id FROM mcmp_group_workspace_roles gwr
-			JOIN mcmp_user_organizations uo ON uo.organization_id = gwr.group_id
-			WHERE uo.user_id = ?
-		) uwr
-		JOIN mcmp_workspaces w ON w.id = uwr.workspace_id
-		JOIN mcmp_role_masters rm ON rm.id = uwr.role_id
-	`, userID, userID).Scan(&roles).Error
+	res, err := resolveWorkspaceRoles(r.db, userID, 0)
 	if err != nil {
 		return nil, err
 	}
-	return roles, nil
+	return effectiveRoleRows(res), nil
 }
 
 // containsRoleType roleTypes 슬라이스에 특정 roleType이 포함되어 있는지 확인

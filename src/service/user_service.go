@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	// Add strings import for error checking
 	// "github.com/Nerzal/gocloak/v13" // No longer needed directly
@@ -329,7 +330,7 @@ func (s *UserService) GetUserByID(ctx context.Context, id uint) (*model.User, er
 	if err != nil {
 		return nil, err
 	}
-	if dbUser.KcId == "" {
+	if strings.TrimSpace(dbUser.KcId) == "" {
 		log.Printf("Warning: User with DB ID %d has empty kc_id.", id)
 		return dbUser, nil
 	}

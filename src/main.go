@@ -20,7 +20,7 @@ import (
 	"github.com/m-cmp/mc-iam-manager/middleware"
 	"github.com/m-cmp/mc-iam-manager/util"
 
-	// "github.com/m-cmp/mc-iam-manager/repository" // Removed unused import
+	"github.com/m-cmp/mc-iam-manager/repository"
 
 	// Ensure YAML is imported
 	"gorm.io/driver/postgres"
@@ -34,10 +34,9 @@ import (
 )
 
 // @title MC IAM Manager API
-// @version 0.7.0
+// @version 0.7.4
 // @description MC IAM Manager API Documentation
-// @host localhost
-// @BasePath /api/v1
+// @BasePath /
 // @securityDefinitions.apikey BearerAuth
 // @in header
 // @name Authorization
@@ -85,6 +84,7 @@ func main() {
 		&model.UserWorkspaceRole{},
 		&model.CspAccount{},
 		&model.CspIdpConfig{},
+		&model.CspSamlRolePair{},
 		&model.CspRole{},
 		&model.CspPolicy{},
 		&model.CspRolePolicyMapping{},
@@ -104,6 +104,11 @@ func main() {
 		&model.Company{},
 	); err != nil {
 		log.Fatalf("Failed to migrate database: %v", err)
+	}
+
+	// 직접 배정 (user_id, workspace_id) 유니크 인덱스 — 기존 중복이 있으면 경고만 남기고 기동 계속 (IAM-BUG-050)
+	if _, err := repository.EnsureUserWorkspaceRoleUniqueIndex(db); err != nil {
+		log.Printf("[WARN] %v", err)
 	}
 
 	// Keycloak 초기화
@@ -132,8 +137,10 @@ func main() {
 	// CSP 관리 핸들러 초기화
 	cspAccountHandler := handler.NewCspAccountHandler(db)
 	cspIdpConfigHandler := handler.NewCspIdpConfigHandler(db)
+	keycloakSamlSetupHandler := handler.NewKeycloakSamlSetupHandler(db)
 	cspPolicyHandler := handler.NewCspPolicyHandler(db)
 	cspIAMHandler := handler.NewCspIAMHandler(db)
+	cspTargetRoleHandler := handler.NewCspTargetRoleHandler(db)
 	cspValidationHandler := handler.NewCspValidationHandler(db)
 
 	// 조직 핸들러 초기화
@@ -152,6 +159,10 @@ func main() {
 	// 디버그 모드: MC_IAM_MANAGER_DEBUG=true 일 때만 에러 응답에 내부 에러 문자열 포함
 	e.Debug = config.DebugEnabled()
 	log.Printf("Echo debug mode: %v", e.Debug)
+
+	// Swagger UI: MC_IAM_MANAGER_SWAGGER_ENABLED=false 이면 라우트를 등록하지 않음 (미설정 시 true)
+	swaggerEnabled := config.SwaggerEnabled()
+	log.Printf("Swagger UI enabled: %v", swaggerEnabled)
 
 	// 미들웨어 설정
 	e.Use(echomiddleware.LoggerWithConfig(echomiddleware.LoggerConfig{
@@ -177,24 +188,7 @@ func main() {
 	}
 
 	// 인증 미들웨어 설정
-	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
-			path := c.Request().URL.Path
-			//c.Logger().Debugf("Checking auth skip for path: %s", path)
-
-			for _, skipPath := range skipAuthPaths {
-				// 정확한 경로 일치 또는 path가 skipPath로 끝나는 경우
-				if path == skipPath || strings.HasSuffix(path, skipPath) {
-					//c.Logger().Debugf("Skipping auth for path: %s (matches skipPath: %s)", path, skipPath)
-					return next(c)
-				}
-			}
-
-			//c.Logger().Debugf("Applying auth middleware for path: %s", path)
-			// 인증 미들웨어 적용
-			return middleware.AuthMiddleware(next)(c)
-		}
-	})
+	e.Use(authSkipMiddleware(skipAuthPaths, swaggerEnabled))
 
 	// 라우트 설정
 	e.GET("/readyz", healthHandler.CheckHealth)
@@ -240,6 +234,8 @@ func main() {
 		setup.GET("/backup-role-permissions", adminHandler.BackupRolePermissions, middleware.PlatformAdminMiddleware)
 		setup.POST("/restore-role-permissions", adminHandler.RestoreRolePermissions, middleware.PlatformAdminMiddleware)
 		setup.POST("/initial-organizations", organizationHandler.SetupInitialOrganizations, middleware.PlatformAdminMiddleware)
+		setup.POST("/keycloak-saml", keycloakSamlSetupHandler.SetupKeycloakSaml, middleware.PlatformAdminMiddleware)
+		setup.POST("/keycloak-saml/role-pairs/sync", keycloakSamlSetupHandler.SyncSamlRolePairs, middleware.PlatformAdminMiddleware)
 		setup.POST("/migrate-kc-group-identifiers", organizationHandler.MigrateKeycloakGroupIdentifiers, middleware.PlatformAdminMiddleware)
 	}
 
@@ -321,35 +317,38 @@ func main() {
 
 		//roles.GET("/id/:workspaceRoleId/csp-roles", roleHandler.ListCspRoleMappings, middleware.PlatformRoleMiddleware(middleware.Write))
 
-		roles.POST("/platform-roles/list", roleHandler.ListPlatformRoles)
-		roles.POST("/platform-roles", roleHandler.CreatePlatformRole)
+		roles.POST("/platform-roles/list", roleHandler.ListPlatformRoles, middleware.PlatformRoleMiddleware(middleware.Read))
+		roles.POST("/platform-roles", roleHandler.CreatePlatformRole, middleware.PlatformRoleMiddleware(middleware.Write))
 		//roles.DELETE("/platform-roles", roleHandler.DeletePlatformRole)
-		roles.DELETE("/platform-roles/id/:roleId", roleHandler.DeletePlatformRole) //단건삭제
-		roles.GET("/platform-roles/id/:roleId", roleHandler.GetPlatformRoleByID)
-		roles.GET("/platform-roles/name/:roleName", roleHandler.GetPlatformRoleByName)
-		roles.PUT("/platform-roles/id/:roleId", roleHandler.UpdatePlatformRole)
+		roles.DELETE("/platform-roles/id/:roleId", roleHandler.DeletePlatformRole, middleware.PlatformRoleMiddleware(middleware.Write)) //단건삭제
+		roles.GET("/platform-roles/id/:roleId", roleHandler.GetPlatformRoleByID, middleware.PlatformRoleMiddleware(middleware.Read))
+		roles.GET("/platform-roles/name/:roleName", roleHandler.GetPlatformRoleByName, middleware.PlatformRoleMiddleware(middleware.Read))
+		roles.PUT("/platform-roles/id/:roleId", roleHandler.UpdatePlatformRole, middleware.PlatformRoleMiddleware(middleware.Write))
 
-		roles.POST("/workspace-roles/list", roleHandler.ListWorkspaceRoles)
-		roles.POST("/workspace-roles", roleHandler.CreateWorkspaceRole)
+		roles.POST("/workspace-roles/list", roleHandler.ListWorkspaceRoles, middleware.PlatformRoleMiddleware(middleware.Read))
+		roles.POST("/workspace-roles", roleHandler.CreateWorkspaceRole, middleware.PlatformRoleMiddleware(middleware.Write))
 		//roles.DELETE("/workspace-roles", roleHandler.DeleteWorkspaceRole)
-		roles.DELETE("/workspace-roles/id/:roleId", roleHandler.DeleteWorkspaceRole) //단건삭제
-		roles.GET("/workspace-roles/id/:roleId", roleHandler.GetWorkspaceRoleByID)
-		roles.GET("/workspace-roles/name/:roleName", roleHandler.GetWorkspaceRoleByName)
-		roles.PUT("/workspace-roles/id/:roleId", roleHandler.UpdateWorkspaceRole)
+		roles.DELETE("/workspace-roles/id/:roleId", roleHandler.DeleteWorkspaceRole, middleware.PlatformRoleMiddleware(middleware.Write)) //단건삭제
+		roles.GET("/workspace-roles/id/:roleId", roleHandler.GetWorkspaceRoleByID, middleware.PlatformRoleMiddleware(middleware.Read))
+		roles.GET("/workspace-roles/name/:roleName", roleHandler.GetWorkspaceRoleByName, middleware.PlatformRoleMiddleware(middleware.Read))
+		roles.PUT("/workspace-roles/id/:roleId", roleHandler.UpdateWorkspaceRole, middleware.PlatformRoleMiddleware(middleware.Write))
 
-		roles.POST("/csp-roles/list", roleHandler.ListCspRoleMappings)
+		roles.POST("/csp-roles/list", roleHandler.ListCspRoleMappings, middleware.PlatformRoleMiddleware(middleware.Read))
+		// 미들웨어 없음(의도): 웹 콘솔 임시자격증명 화면이 플랫폼 역할 없는 워크스페이스 사용자에 대해서도 발급 가능 CSP 판정에 호출한다
 		roles.GET("/csp-roles/id/:roleId", roleHandler.GetCspRoleMappings)
-		roles.POST("/csp-roles/master", roleHandler.CreateCspRoleMaster)
-		roles.PUT("/csp-roles/master/id/:roleId", roleHandler.UpdateCspRoleMaster)
-		roles.DELETE("/csp-roles/master/id/:roleId", roleHandler.DeleteCspRoleMaster)
-		roles.POST("/csp/list", roleHandler.ListCSPRoles)
-		roles.POST("/csp", roleHandler.CreateCspRole)
-		roles.POST("/csp/batch", roleHandler.CreateCspRoles)
+		roles.POST("/csp-roles/master", roleHandler.CreateCspRoleMaster, middleware.PlatformRoleMiddleware(middleware.Write))
+		roles.PUT("/csp-roles/master/id/:roleId", roleHandler.UpdateCspRoleMaster, middleware.PlatformRoleMiddleware(middleware.Write))
+		roles.DELETE("/csp-roles/master/id/:roleId", roleHandler.DeleteCspRoleMaster, middleware.PlatformRoleMiddleware(middleware.Write))
+		roles.POST("/csp/list", roleHandler.ListCSPRoles, middleware.PlatformRoleMiddleware(middleware.Read))
+		roles.POST("/csp", roleHandler.CreateCspRole, middleware.PlatformAdminMiddleware)
+		roles.POST("/csp/batch", roleHandler.CreateCspRoles, middleware.PlatformAdminMiddleware)
+		// 대상 CSP Role 존재 확인 (쓰기 없음). Master Role 저장 화면에서 쓰므로 Master Role 저장과 같은 Write
+		roles.POST("/csp/check", roleHandler.CheckCspRoles, middleware.PlatformRoleMiddleware(middleware.Write))
 		//roles.DELETE("/csp", roleHandler.DeleteCspRole)
-		roles.DELETE("/csp/id/:roleId", roleHandler.DeleteCspRole) //단건삭제
-		roles.PUT("/csp/id/:roleId", roleHandler.UpdateCspRole)
-		roles.GET("/csp/id/:roleId", roleHandler.GetCspRoleByID)
-		roles.GET("/csp/name/:roleName", roleHandler.GetCspRoleByName)
+		roles.DELETE("/csp/id/:roleId", roleHandler.DeleteCspRole, middleware.PlatformAdminMiddleware) //단건삭제
+		roles.PUT("/csp/id/:roleId", roleHandler.UpdateCspRole, middleware.PlatformAdminMiddleware)
+		roles.GET("/csp/id/:roleId", roleHandler.GetCspRoleByID, middleware.PlatformRoleMiddleware(middleware.Read))
+		roles.GET("/csp/name/:roleName", roleHandler.GetCspRoleByName, middleware.PlatformRoleMiddleware(middleware.Read))
 
 		roles.POST("/mappings/list", roleHandler.ListRoleMasterMappings)
 		roles.GET("/mappings/role/id/:roleId", roleHandler.GetRoleMasterMappings)
@@ -485,6 +484,7 @@ func main() {
 		cspAccounts.PUT("/id/:accountId", cspAccountHandler.UpdateCspAccount, middleware.PlatformAdminMiddleware)
 		cspAccounts.DELETE("/id/:accountId", cspAccountHandler.DeleteCspAccount, middleware.PlatformAdminMiddleware)
 		cspAccounts.POST("/id/:accountId/validate", cspAccountHandler.ValidateCspAccount, middleware.PlatformAdminMiddleware)
+		cspAccounts.GET("/id/:accountId/readiness", cspAccountHandler.GetCspAccountReadiness)
 		cspAccounts.POST("/id/:accountId/activate", cspAccountHandler.ActivateCspAccount, middleware.PlatformAdminMiddleware)
 		cspAccounts.POST("/id/:accountId/deactivate", cspAccountHandler.DeactivateCspAccount, middleware.PlatformAdminMiddleware)
 	}
@@ -502,6 +502,9 @@ func main() {
 		cspIdpConfigs.POST("/id/:configId/deactivate", cspIdpConfigHandler.DeactivateCspIdpConfig, middleware.PlatformAdminMiddleware)
 		cspIdpConfigs.GET("/summary", cspIdpConfigHandler.GetCspIdpSummary)
 		cspIdpConfigs.POST("/health-check", cspIdpConfigHandler.BulkHealthCheck, middleware.PlatformAdminMiddleware)
+		// 그 Config 에 소속된 대상 CSP Role 신뢰 정책 일괄 확인·재동기화 (IAM-TECH-045 M2). check 는 /roles/csp/check 와 같은 등급
+		cspIdpConfigs.POST("/id/:configId/trust-policy/check", cspTargetRoleHandler.CheckIdpConfigTrustPolicy, middleware.PlatformRoleMiddleware(middleware.Write))
+		cspIdpConfigs.POST("/id/:configId/trust-policy/sync", cspTargetRoleHandler.SyncIdpConfigTrustPolicy, middleware.PlatformAdminMiddleware)
 	}
 
 	// 조직 관리 라우트 (admin 이상)
@@ -584,7 +587,13 @@ func main() {
 		cspPolicies.GET("/role/:roleId", cspPolicyHandler.GetRolePolicies)
 	}
 
-	// CSP IAM 직접 관리 라우트 (CSP IAM Role CRUD)
+	// 대상 CSP Role (IAM-TECH-045 M2, 기존 /roles/csp 이전은 IAM-TECH-055)
+	cspTargetRoles := api.Group("/csp-target-roles", middleware.PlatformRoleMiddleware(middleware.Read))
+	{
+		cspTargetRoles.POST("/id/:roleId/trust-policy/sync", cspTargetRoleHandler.SyncTrustPolicy, middleware.PlatformAdminMiddleware)
+	}
+
+	// CSP IAM 직접 관리 라우트 (CSP IAM Role CRUD) — 쓰기는 IAM-BUG-046 으로 막힘(400), GET 만 동작
 	cspIAM := api.Group("/csp/iam", middleware.PlatformAdminMiddleware)
 	{
 		cspIAM.POST("/roles", cspIAMHandler.CreateIAMRole)
@@ -594,7 +603,9 @@ func main() {
 	}
 
 	// Swagger 문서 라우트
-	e.GET("/swagger/*", echoSwagger.WrapHandler)
+	if swaggerEnabled {
+		e.GET("/swagger/*", echoSwagger.WrapHandler)
+	}
 
 	// 서버 시작
 	port := os.Getenv("MC_IAM_MANAGER_PORT")
@@ -627,4 +638,32 @@ type CustomValidator struct {
 // Validate 구조체 검증 메서드
 func (cv *CustomValidator) Validate(i interface{}) error {
 	return cv.validator.Struct(i)
+}
+
+// authSkipMiddleware 는 skipPaths 와 (swaggerEnabled 일 때) /swagger/ 하위 경로는 인증 없이 통과시키고,
+// 나머지 요청에는 AuthMiddleware 를 적용한다.
+func authSkipMiddleware(skipPaths []string, swaggerEnabled bool) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			path := c.Request().URL.Path
+			//c.Logger().Debugf("Checking auth skip for path: %s", path)
+
+			// Swagger UI 는 브라우저가 주소로 바로 여는 문서라 Authorization 헤더가 붙지 않음 — /swagger/ 하위 전체를 인증 없이 허용
+			if swaggerEnabled && strings.HasPrefix(path, "/swagger/") {
+				return next(c)
+			}
+
+			for _, skipPath := range skipPaths {
+				// 정확한 경로 일치 또는 path가 skipPath로 끝나는 경우
+				if path == skipPath || strings.HasSuffix(path, skipPath) {
+					//c.Logger().Debugf("Skipping auth for path: %s (matches skipPath: %s)", path, skipPath)
+					return next(c)
+				}
+			}
+
+			//c.Logger().Debugf("Applying auth middleware for path: %s", path)
+			// 인증 미들웨어 적용
+			return middleware.AuthMiddleware(next)(c)
+		}
+	}
 }
