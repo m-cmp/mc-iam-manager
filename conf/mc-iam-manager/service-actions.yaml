@@ -331,9 +331,9 @@ serviceActions:
             description: ""
     mc-iam-manager:
         _meta:
-            version: 0.7.4
+            version: 0.7.5
             repository: https://github.com/m-cmp/mc-iam-manager
-            generatedAt: "2026-11-25T07:39:57Z"
+            generatedAt: "2026-12-14T06:19:33Z"
         CreateFrameworkService:
             method: post
             resourcePath: /api/mcmp-apis

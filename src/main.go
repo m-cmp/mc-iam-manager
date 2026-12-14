@@ -34,7 +34,7 @@ import (
 )
 
 // @title MC IAM Manager API
-// @version 0.7.4
+// @version 0.7.5
 // @description MC IAM Manager API Documentation
 // @BasePath /
 // @securityDefinitions.apikey BearerAuth
