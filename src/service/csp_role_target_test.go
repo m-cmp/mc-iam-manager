@@ -19,14 +19,38 @@ import (
 
 // fakeAwsRoleAPI 대상 CSP Role 확정 테스트용 AWS IAM
 type fakeAwsRoleAPI struct {
-	providers   map[string][]string // OIDC provider ARN → ClientIDList
-	providerErr error               // GetOpenIDConnectProvider 오류 (AccessDenied 등)
-	roles       map[string]*iamtypes.Role
-	getErr      error // NoSuchEntity 외의 GetRole 오류
-	createErr   error
-	getCalls    int
-	createCalls []*iam.CreateRoleInput
-	deleteCalls []string
+	providers     map[string][]string // OIDC provider ARN → ClientIDList
+	providerErr   error               // GetOpenIDConnectProvider 오류 (AccessDenied 등)
+	roles         map[string]*iamtypes.Role
+	getErr        error // NoSuchEntity 외의 GetRole 오류
+	createErr     error
+	getCalls      int
+	createCalls   []*iam.CreateRoleInput
+	deleteCalls   []string
+	samlProviders map[string]bool // 있는 SAML provider ARN
+	updateErr     error
+	updateCalls   []*iam.UpdateAssumeRolePolicyInput
+}
+
+func (f *fakeAwsRoleAPI) UpdateAssumeRolePolicy(_ context.Context, in *iam.UpdateAssumeRolePolicyInput, _ ...func(*iam.Options)) (*iam.UpdateAssumeRolePolicyOutput, error) {
+	f.updateCalls = append(f.updateCalls, in)
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+	if r := f.roles[aws.ToString(in.RoleName)]; r != nil {
+		r.AssumeRolePolicyDocument = aws.String(url.QueryEscape(aws.ToString(in.PolicyDocument)))
+	}
+	return &iam.UpdateAssumeRolePolicyOutput{}, nil
+}
+
+func (f *fakeAwsRoleAPI) GetSAMLProvider(_ context.Context, in *iam.GetSAMLProviderInput, _ ...func(*iam.Options)) (*iam.GetSAMLProviderOutput, error) {
+	if f.providerErr != nil {
+		return nil, f.providerErr
+	}
+	if !f.samlProviders[aws.ToString(in.SAMLProviderArn)] {
+		return nil, &iamtypes.NoSuchEntityException{Message: aws.String("no saml provider")}
+	}
+	return &iam.GetSAMLProviderOutput{}, nil
 }
 
 func newFakeAwsRoleAPI() *fakeAwsRoleAPI {
@@ -116,6 +140,17 @@ func TestNormalizeTargetCspRoleName(t *testing.T) {
 	_, err := NormalizeTargetCspRoleName("  ")
 	assert.True(t, IsCspRoleRequestError(err), "빈 이름은 요청 오류 (자동 명명 없음)")
 
+	for _, name := range []string{"mciam-", " mciam- ", "\tmciam-\n"} {
+		_, err = NormalizeTargetCspRoleName(name)
+		assert.True(t, IsCspRoleRequestError(err), "%q: 실제 이름이 없으면 빈 이름과 같은 요청 오류", name)
+		assert.ErrorContains(t, err, "name after")
+	}
+	for in, want := range map[string]string{"viewer": "mciam-viewer", "mciam-viewer": "mciam-viewer", "mciam": "mciam-mciam"} {
+		got, err := NormalizeTargetCspRoleName(in)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+
 	got, err := NormalizeTargetCspRoleName(" t045-new ")
 	require.NoError(t, err)
 	assert.Equal(t, "mciam-t045-new", got)
@@ -170,6 +205,7 @@ func TestResolveTargetCspRole_CreatesWithConfigTrustPolicy(t *testing.T) {
 	saved, err := svc.cspRoleRepo.GetRoleByID(role.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "created", saved.Status)
+	assert.Equal(t, model.CspRoleOriginCreated, saved.Origin, "IAM 이 만든 Role (IAM-BUG-057)")
 	assert.Equal(t, "arn:aws:iam::111111111111:role/mciam-t045-new", saved.IamIdentifier)
 	assert.Equal(t, testOidcProviderArn, saved.IdpIdentifier)
 	require.NotNil(t, saved.CspIdpConfigID)
@@ -185,6 +221,7 @@ func TestResolveTargetCspRole_RegistersExistingAwsRole(t *testing.T) {
 	assert.Equal(t, TargetResultRegisteredAndMapped, result)
 	assert.Empty(t, api.createCalls, "AWS 에 있으면 CreateRole 을 부르지 않는다")
 	assert.Equal(t, "arn:aws:iam::111111111111:role/mciam-t045-pre", role.IamIdentifier)
+	assert.Equal(t, model.CspRoleOriginRegistered, role.Origin, "이미 있던 Role 등록 (IAM-BUG-057)")
 
 	// 두 번째 저장은 DB 레코드를 그대로 쓴다 (AWS 조회 없음)
 	calls := api.getCalls
@@ -230,6 +267,9 @@ func TestResolveTargetCspRole_InvalidInputsWriteNothing(t *testing.T) {
 
 	_, _, err = svc.ResolveTargetCspRole(&model.CreateCspRoleRequest{CspRoleName: "", CspType: "aws"})
 	assert.True(t, IsCspRoleRequestError(err), "빈 이름: %v", err)
+
+	_, _, err = svc.ResolveTargetCspRole(&model.CreateCspRoleRequest{CspRoleName: " mciam- ", CspType: "aws"})
+	assert.True(t, IsCspRoleRequestError(err), "접두사만: %v", err)
 
 	assert.Empty(t, api.createCalls)
 	assert.Zero(t, countCspRoles(t, svc))
@@ -279,6 +319,10 @@ func TestCheckTargetCspRole_NoWrites(t *testing.T) {
 		"t045-new":            TargetCheckNotFound,
 		"mciam-platformadmin": TargetCheckProtected,
 		"":                    TargetCheckInvalid,
+		"mciam-":              TargetCheckInvalid,
+		" mciam- ":            TargetCheckInvalid,
+		"viewer":              TargetCheckNotFound,
+		"mciam-viewer":        TargetCheckNotFound,
 	}
 	for name, want := range cases {
 		got := svc.CheckTargetCspRole(model.CreateCspRoleRequest{CspRoleName: name, CspType: "aws", AuthMethod: constants.AuthMethodOIDC})

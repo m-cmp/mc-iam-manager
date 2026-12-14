@@ -5,21 +5,13 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
-	"strings"
 	"text/template"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/m-cmp/mc-iam-manager/constants"
-	"github.com/m-cmp/mc-iam-manager/csp"
 	"github.com/m-cmp/mc-iam-manager/model"
 	"github.com/m-cmp/mc-iam-manager/repository"
-	"github.com/m-cmp/mc-iam-manager/util"
 	"gorm.io/gorm"
 )
 
@@ -45,40 +37,22 @@ func NewCspRoleService(db *gorm.DB, keycloakService KeycloakService) *CspRoleSer
 	}
 }
 
-// GetAllCSPRoles 모든 CSP 역할을 조회합니다. (AWS API live 조회)
-func (s *CspRoleService) GetAllCSPRoles(ctx context.Context, cspType string) ([]*model.CspRole, error) {
-	roles, err := s.cspRoleRepo.FindAll()
-	if err != nil {
-		log.Printf("Failed to get CSP roles: %v", err)
-		return nil, err
-	}
-
-	return roles, nil
-}
-
 // ListCspRolesFromDB DB에 저장된 모든 CspRole 레코드를 조회합니다.
 func (s *CspRoleService) ListCspRolesFromDB() ([]*model.CspRole, error) {
 	return s.cspRoleRepo.FindAllFromDB()
-}
-
-// CSP 역할 목록 중 MCIAM_ 접두사를 가진 역할만 조회합니다.
-func (s *CspRoleService) GetMciamCSPRoles(ctx context.Context, cspType string) ([]*model.CspRole, error) {
-	roles, err := s.cspRoleRepo.FindMciamRoleFromCsp(cspType)
-	if err != nil {
-		log.Printf("Failed to get CSP roles: %v", err)
-		return nil, err
-	}
-
-	return roles, nil
 }
 
 // CreateCspRole CSP 역할을 생성합니다.
 // CSP role(클라우드 IAM 역할) + Keycloak client 설정을 추상적으로 처리합니다.
 // CSP별 구현은 private 메서드로 디스패치합니다.
 func (s *CspRoleService) CreateCspRole(req *model.CreateCspRoleRequest) (*model.CspRole, error) {
-	// 1. prefix 정규화
-	if !strings.HasPrefix(req.CspRoleName, constants.CspRoleNamePrefix) {
-		req.CspRoleName = constants.CspRoleNamePrefix + req.CspRoleName
+	// 1. 이름 정규화·검사 (cspRoles 경로와 같은 규칙). 어긋나면 아무것도 호출하거나 쓰지 않는다
+	if err := normalizeCreateCspRoleName(req); err != nil {
+		return nil, err
+	}
+	// 사용자용 saml_client_id 가 관리용 SAML 클라이언트이면 거절한다 (IAM-TECH-058, 쓰기 전)
+	if err := s.guardUserSamlClient(req.ExtendedConfig); err != nil {
+		return nil, err
 	}
 
 	// 관리용 Role(IdP Config role_arn)은 CspRole 로 등록하지 않는다 (409)
@@ -110,6 +84,13 @@ func (s *CspRoleService) CreateCspRole(req *model.CreateCspRoleRequest) (*model.
 		return nil, err
 	}
 
+	// 매핑된 aws Role 을 다시 등록하면서 다른 인증 방식의 Config 로 바꾸지 않는다 (AWS·DB 에 쓰기 전)
+	if req.CspType == "aws" {
+		if err := s.guardMappedAuthMethod(existing, idpConfig); err != nil {
+			return nil, err
+		}
+	}
+
 	// 4. CSP별 역할 생성 디스패치
 	var cspRole *model.CspRole
 	switch req.CspType {
@@ -139,8 +120,12 @@ func (s *CspRoleService) CreateCspRole(req *model.CreateCspRoleRequest) (*model.
 		return nil, err
 	}
 
-	// 5. Keycloak 클라이언트 확인
-	if kcErr := s.ensureKeycloakClientForCspRole(req, cspRole); kcErr != nil {
+	// 5. Keycloak 클라이언트 확인 (aws 는 소속 Config 값도 보므로 Config 를 붙인 사본으로 확인한다)
+	checkRole := *cspRole
+	if checkRole.CspIdpConfig == nil {
+		checkRole.CspIdpConfig = idpConfig
+	}
+	if kcErr := s.ensureKeycloakClientForCspRole(req, &checkRole); kcErr != nil {
 		log.Printf("Warning: Keycloak client check failed for CSP role %s: %v", cspRole.Name, kcErr)
 	}
 
@@ -202,18 +187,24 @@ func (s *CspRoleService) ensureKeycloakClientForCspRole(req *model.CreateCspRole
 	// AuthMethod에 따라 SAML/OIDC 클라이언트 확인
 	switch req.AuthMethod {
 	case constants.AuthMethodSAML:
-		// CSP별 SAML 클라이언트 ID 환경변수
-		samlClientID := ""
-		switch req.CspType {
-		case "aws":
-			samlClientID = os.Getenv("SAML_CLIENT_ID_AWS")
-		case "alibaba":
-			samlClientID = os.Getenv("SAML_CLIENT_ID_ALIBABA")
-		}
-		if samlClientID != "" {
-			if _, err := s.keycloakService.CheckSAMLClientConfig(ctx, samlClientID); err != nil {
-				return fmt.Errorf("SAML client check failed for %s: %w", req.CspType, err)
+		// SAML 클라이언트 ID 는 env 로 대체하지 않는다. aws 는 CspRole → 소속 Config 순서(발급과 같은 함수), 나머지는 CspRole 값만
+		samlClientID, _ := req.ExtendedConfig["saml_client_id"].(string)
+		if req.CspType == "aws" {
+			id, err := userSamlClientID(&model.CspRole{ID: role.ID, CspType: "aws", ExtendedConfig: req.ExtendedConfig,
+				CspIdpConfigID: role.CspIdpConfigID, CspIdpConfig: role.CspIdpConfig})
+			if err != nil {
+				return fmt.Errorf("extendedConfig.saml_client_id is not set; issuing SAML credentials will fail until it is set (PUT /api/roles/csp/id/%d): %w", role.ID, err)
 			}
+			samlClientID = id
+		}
+		if samlClientID == "" {
+			if req.CspType == "alibaba" {
+				return fmt.Errorf("extendedConfig.saml_client_id is not set; issuing SAML credentials will fail until it is set (PUT /api/roles/csp/id/%d)", role.ID)
+			}
+			return nil
+		}
+		if _, err := s.keycloakService.CheckSAMLClientConfig(ctx, samlClientID); err != nil {
+			return fmt.Errorf("SAML client check failed for %s: %w", req.CspType, err)
 		}
 	case constants.AuthMethodOIDC:
 		// OIDC 클라이언트는 공용 mciam 클라이언트를 사용하므로 별도 확인 불필요
@@ -321,100 +312,7 @@ func applyAwsRoleToModel(role *model.CspRole, idpIdentifier string, getRoleResul
 	}
 }
 
-// findActiveAwsOidcConfig 활성 OIDC + AWS IDP Config 1건을 조회합니다. (private)
-// getIAMClient(csp_iam_handler.go)와 동일한 IDP Config 기반 패턴을 사용합니다.
-func (s *CspRoleService) findActiveAwsOidcConfig() (*model.CspIdpConfig, error) {
-	configs, err := s.cspIdpConfigRepo.GetActiveConfigs()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get active IDP configs: %w", err)
-	}
-	for _, cfg := range configs {
-		if cfg.IsOIDC() && cfg.CspAccount != nil && cfg.CspAccount.CspType == "aws" {
-			return cfg, nil
-		}
-	}
-	return nil, fmt.Errorf("no active AWS OIDC IDP config found: please register an OIDC IDP config for an AWS CSP account")
-}
-
-// createNewAwsCredential 새로운 AWS 임시 자격 증명을 생성합니다. (private)
-// role_arn은 IDP Config DB에서 조회합니다 (getIAMClient와 동일한 패턴).
-// IDP Config 조회를 먼저 수행해 설정 누락을 빠르게 감지합니다.
-func (s *CspRoleService) createNewAwsCredential(issuedBy string) (*model.TempCredential, error) {
-	// 1. IDP Config DB에서 활성 AWS OIDC 설정 조회 (fast-fail)
-	idpConfig, err := s.findActiveAwsOidcConfig()
-	if err != nil {
-		return nil, err
-	}
-
-	roleArn := idpConfig.Config["role_arn"]
-	if roleArn == "" {
-		return nil, fmt.Errorf("role_arn not configured in active AWS OIDC IDP config (id=%d)", idpConfig.ID)
-	}
-
-	// oidc_provider_arn은 AssumeRoleWithWebIdentity API의 파라미터가 아님 — 로깅 확인용으로만 사용
-	oidcProviderArn := idpConfig.GetOidcProviderArn()
-	log.Printf("createNewAwsCredential: using IDP config id=%d, role_arn=%s, oidc_provider_arn=%s", idpConfig.ID, roleArn, oidcProviderArn)
-
-	// 2. Keycloak client credentials 토큰 획득 (WebIdentity 토큰으로 사용)
-	token, err := s.keycloakService.GetClientCredentialsToken(context.TODO())
-	if err != nil {
-		return nil, fmt.Errorf("failed to get Keycloak token: %v", err)
-	}
-
-	stsClient := sts.NewFromConfig(aws.Config{
-		Region: "ap-northeast-2",
-	})
-
-	input := &sts.AssumeRoleWithWebIdentityInput{
-		RoleArn:          aws.String(roleArn),
-		RoleSessionName:  aws.String("mcmp-iam-manager-session"),
-		WebIdentityToken: aws.String(token.AccessToken),
-	}
-
-	result, err := stsClient.AssumeRoleWithWebIdentity(context.TODO(), input)
-	if err != nil {
-		return nil, fmt.Errorf("failed to assume role with web identity: %v", err)
-	}
-
-	credential := &model.TempCredential{
-		Provider:        "aws",
-		AuthType:        "oidc",
-		AccessKeyId:     *result.Credentials.AccessKeyId,
-		SecretAccessKey: *result.Credentials.SecretAccessKey,
-		SessionToken:    *result.Credentials.SessionToken,
-		Region:          "ap-northeast-2",
-		IssuedAt:        time.Now(),
-		ExpiresAt:       *result.Credentials.Expiration,
-		IsActive:        true,
-		IssuedBy:        issuedBy,
-	}
-
-	return credential, nil
-}
-
-// createAwsConfigWithTempCredential 임시 자격 증명으로 AWS 설정을 생성합니다. (private)
-func (s *CspRoleService) createAwsConfigWithTempCredential(credential *model.TempCredential) (aws.Config, error) {
-	cfg, err := config.LoadDefaultConfig(context.TODO())
-	if err != nil {
-		return aws.Config{}, fmt.Errorf("failed to load default AWS config: %v", err)
-	}
-
-	cfg.Credentials = aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(
-		credential.AccessKeyId,
-		credential.SecretAccessKey,
-		credential.SessionToken,
-	))
-	cfg.Region = credential.Region
-
-	return cfg, nil
-}
-
 // --- 기존 public 메서드 (변경 없음) ---
-
-// GetCspRoles CSP 역할 목록을 조회합니다.
-func (s *CspRoleService) GetCspRoles(cspType string) ([]*model.CspRole, error) {
-	return s.cspRoleRepo.FindMciamRoleFromCsp(cspType)
-}
 
 // GetCspRoleByID ID로 CSP 역할을 조회합니다.
 func (s *CspRoleService) GetCspRoleByID(id uint) (*model.CspRole, error) {
@@ -427,6 +325,9 @@ func (s *CspRoleService) UpdateCspRole(id uint, req *model.CreateCspRoleRequest)
 	if err != nil {
 		return fmt.Errorf("failed to get existing role: %v", err)
 	}
+	if err := s.guardUserSamlClient(req.ExtendedConfig); err != nil {
+		return err
+	}
 	// 관리용 Role 레코드는 IAM 으로 바꾸지 않고, 다른 레코드를 관리용 Role 로 바꾸는 것도 막는다 (409)
 	if err := s.GuardCspRoleNotManagementRole(existingRole, "updated"); err != nil {
 		return err
@@ -434,7 +335,11 @@ func (s *CspRoleService) UpdateCspRole(id uint, req *model.CreateCspRoleRequest)
 	if err := s.GuardNotManagementRole(req.CspRoleName, req.IamIdentifier, "set as a CSP role"); err != nil {
 		return err
 	}
-	if req.CspRoleName != "" {
+	// AWS Role 은 이름을 바꿀 수 없다. 레코드 이름만 바꾸면 실제 Role 과 어긋난다 (IAM-BUG-057, custom 정책 이름 변경 400 과 같은 규칙)
+	if req.CspRoleName != "" && req.CspRoleName != existingRole.Name {
+		if existingRole.CspType == "aws" {
+			return cspRoleRequestErrorf("AWS roles cannot be renamed (CSP role %s); register a new CSP role instead", existingRole.Name)
+		}
 		existingRole.Name = req.CspRoleName
 	}
 	if req.Description != "" {
@@ -456,7 +361,28 @@ func (s *CspRoleService) UpdateCspRole(id uint, req *model.CreateCspRoleRequest)
 		existingRole.ExtendedConfig = req.ExtendedConfig
 	}
 	if req.CspIdpConfigID != nil {
+		// 소속 Config 지정: 존재·활성·CSP 타입을 확인하고 계정도 그 Config 의 계정으로 맞춘다 (IAM-BUG-057)
+		cfg, err := s.cspIdpConfigRepo.GetByID(*req.CspIdpConfigID)
+		if err != nil {
+			return fmt.Errorf("failed to get IdP config: %w", err)
+		}
+		if cfg == nil {
+			return cspRoleRequestErrorf("cspIdpConfigId %d not found", *req.CspIdpConfigID)
+		}
+		cspType := ""
+		if cfg.CspAccount != nil {
+			cspType = cfg.CspAccount.CspType
+		}
+		if !cfg.IsActive || cspType != existingRole.CspType {
+			return cspRoleRequestErrorf("cspIdpConfigId %d does not match CSP role %s (config: active=%t cspType=%s, role cspType=%s)",
+				cfg.ID, existingRole.Name, cfg.IsActive, cspType, existingRole.CspType)
+		}
+		if err := s.guardMappedAuthMethod(existingRole, cfg); err != nil {
+			return err
+		}
 		existingRole.CspIdpConfigID = req.CspIdpConfigID
+		accountID := cfg.CspAccountID
+		existingRole.CspAccountID = &accountID
 	}
 	// DB 전용 업데이트로 변경 (기존에는 CspType 무관하게 항상 AWS UpdateRoleDescription을
 	// 호출해 GCP/Alibaba 등 비-AWS CspRole 수정 시 항상 실패했다 — SAML ExtendedConfig를
@@ -464,172 +390,28 @@ func (s *CspRoleService) UpdateCspRole(id uint, req *model.CreateCspRoleRequest)
 	return s.cspRoleRepo.UpdateCspRoleRecord(existingRole)
 }
 
-// DeleteCspRole CSP 역할을 삭제합니다.
-// DeleteCspRole CspRole(mcmp_role_csp_roles) 레코드를 삭제합니다.
-// CreateCspRole과 대칭되는 CspType 분기: AWS는 실제 클라우드 Role도 함께 삭제하고,
-// 그 외에는 DB 레코드만 정리합니다. 이 레코드를 참조하는 RoleMasterCspRoleMapping은
-// 호출 전에 별도로 정리되어 있어야 한다(핸들러에서 DeleteRoleCspRoleMappingsByCspRoleID 선행 호출).
-func (s *CspRoleService) DeleteCspRole(id uint) error {
-	role, err := s.cspRoleRepo.GetRoleByID(id)
-	if err != nil {
-		return fmt.Errorf("failed to find CSP role: %w", err)
-	}
-	// 관리용 Role 은 IAM 으로 지우지 않는다 (AWS DeleteRole 이 호출되어 IAM 기능이 멈춘다, 409)
-	if err := s.GuardCspRoleNotManagementRole(role, "deleted"); err != nil {
-		return err
-	}
-
-	if role.CspType == "aws" {
-		if err := s.deleteAwsIamRole(role); err != nil {
-			return err
-		}
-	}
-
-	return s.cspRoleRepo.DeleteCspRoleRecord(id)
-}
-
-// deleteAwsIamRole AWS IAM Role을 삭제합니다. (private, AWS 전용)
-func (s *CspRoleService) deleteAwsIamRole(role *model.CspRole) error {
-	var cfg *model.CspIdpConfig
-	if role.CspIdpConfigID != nil {
-		cfg, _ = s.cspIdpConfigRepo.GetByID(*role.CspIdpConfigID)
-	}
-	api, err := s.awsRoleClientFor(cfg)
-	if err != nil {
-		return err
-	}
-	if _, err := api.DeleteRole(context.TODO(), &iam.DeleteRoleInput{RoleName: aws.String(role.Name)}); err != nil {
-		// AWS 에서 이미 지워진 Role 이면 DB 레코드만 정리한다 (IAM-BUG-052: 404 로 실패하면 레코드를 지울 방법이 없었다)
-		if isAwsNoSuchEntity(err) {
-			log.Printf("[WARN] CSP role %s: AWS role does not exist — removing the DB record only", role.Name)
-			return nil
-		}
-		return fmt.Errorf("failed to delete IAM role: %v", err)
-	}
-	return nil
-}
-
 // CleanupExpiredCredentials 만료된 임시 자격 증명을 정리합니다.
 func (s *CspRoleService) CleanupExpiredCredentials() error {
 	return s.tempCredentialRepo.DeleteExpiredCredentials()
 }
 
-// UpdateCSPRole CSP 역할 정보를 수정합니다.
-func (s *CspRoleService) UpdateCSPRole(role *model.CspRole) error {
-	err := s.cspRoleRepo.UpdateCSPRole(role)
-	if err != nil {
-		log.Printf("Failed to update CSP role: %v", err)
-		return err
-	}
-	return nil
-}
-
-// AddPermissionsToCSPRole CSP 역할에 권한을 추가합니다.
-func (s *CspRoleService) AddPermissionsToCSPRole(roleID string, permissions []string) error {
-	err := s.cspRoleRepo.AddPermissionsToCSPRole(roleID, permissions)
-	if err != nil {
-		log.Printf("Failed to add permissions to CSP role: %v", err)
-		return err
-	}
-	return nil
-}
-
-// RemovePermissionsFromCSPRole CSP 역할에서 권한을 제거합니다.
-func (s *CspRoleService) RemovePermissionsFromCSPRole(roleID string, permissions []string) error {
-	err := s.cspRoleRepo.RemovePermissionsFromCSPRole(roleID, permissions)
-	if err != nil {
-		log.Printf("Failed to remove permissions from CSP role: %v", err)
-		return err
-	}
-	return nil
-}
-
-// GetCSPRolePermissions CSP 역할의 권한 목록을 조회합니다.
-func (s *CspRoleService) GetCSPRolePermissions(roleID string) ([]string, error) {
-	permissions, err := s.cspRoleRepo.GetCSPRolePermissions(roleID)
-	if err != nil {
-		log.Printf("Failed to get CSP role permissions: %v", err)
-		return nil, err
-	}
-	return permissions, nil
-}
-
-// GetRolePolicies 역할의 정책 목록 조회
-func (s *CspRoleService) GetRolePolicies(ctx context.Context, roleName string, cspType string) (*model.CspRole, error) {
-	role, err := s.cspRoleRepo.GetCspRoleByName(roleName, cspType)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get role: %w", err)
-	}
-
-	managedPolicies, err := s.cspRoleRepo.ListAttachedRolePolicies(ctx, roleName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list attached role policies: %w", err)
-	}
-
-	inlinePolicies, err := s.cspRoleRepo.ListRolePolicies(ctx, roleName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list role policies: %w", err)
-	}
-
-	role.Permissions = managedPolicies
-	role.Permissions = append(role.Permissions, inlinePolicies...)
-	return role, nil
-}
-
-// GetRolePolicy 역할의 특정 인라인 정책 조회
-func (s *CspRoleService) GetRolePolicy(ctx context.Context, roleName string, policyName string) (*csp.RolePolicy, error) {
-	return s.cspRoleRepo.GetRolePolicy(ctx, roleName, policyName)
-}
-
-// PutRolePolicy 역할에 인라인 정책 추가/수정
-func (s *CspRoleService) PutRolePolicy(ctx context.Context, roleName string, policyName string, policy *csp.RolePolicy) error {
-	return s.cspRoleRepo.PutRolePolicy(ctx, roleName, policyName, policy)
-}
-
-// DeleteRolePolicy 역할에서 인라인 정책 삭제
-func (s *CspRoleService) DeleteRolePolicy(ctx context.Context, roleName string, policyName string) error {
-	return s.cspRoleRepo.DeleteRolePolicy(ctx, roleName, policyName)
-}
-
-// CreateOrUpdateCspRole CSP 역할을 생성하거나 업데이트합니다.
-func (s *CspRoleService) CreateOrUpdateCspRole(req *model.CreateCspRoleRequest) (*model.CspRole, error) {
-	if req.ID == "" {
-		cspRole, err := s.GetCspRoleByName(req.CspRoleName, req.CspType)
-		if err != nil {
-			if err != gorm.ErrRecordNotFound {
-				return nil, fmt.Errorf("failed to get CSP role by name at CreateOrUpdateCspRole: %w", err)
-			}
-		}
-		if cspRole != nil {
-			return cspRole, nil
-		}
-		return s.CreateCspRole(req)
-	}
-
-	id, err := util.StringToUint(req.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert ID to uint: %w", err)
-	}
-	cspRole := &model.CspRole{
-		ID:            id,
-		Name:          req.CspRoleName,
-		Description:   req.Description,
-		CspType:       req.CspType,
-		IdpIdentifier: req.IdpIdentifier,
-		IamIdentifier: req.IamIdentifier,
-		Status:        req.Status,
-		Path:          req.Path,
-		IamRoleId:     req.IamRoleId,
-	}
-	err = s.UpdateCSPRole(cspRole)
-	if err != nil {
-		return nil, err
-	}
-	return cspRole, nil
-}
-
 // CreateCspRoles 복수 CSP 역할을 생성합니다.
+// 이름은 처리 전에 모두 검사한다 (뒤 항목의 이름 오류로 400 을 돌려주면서 앞 항목이 남지 않게).
+// 이름 외의 오류는 순서대로 처리하다가 멈추므로, 앞에서 처리한 항목은 남는다.
 func (s *CspRoleService) CreateCspRoles(req *model.CreateCspRolesRequest) ([]*model.CspRole, error) {
+	for i := range req.CspRoles {
+		if err := normalizeCreateCspRoleName(&req.CspRoles[i]); err != nil {
+			return nil, fmt.Errorf("cspRoles[%d]: %w", i, err)
+		}
+	}
+	for i := range req.CspRoles {
+		if err := s.guardUserSamlClient(req.CspRoles[i].ExtendedConfig); err != nil {
+			return nil, fmt.Errorf("cspRoles[%d]: %w", i, err)
+		}
+	}
+	if err := s.precheckBatchAuthMethods(req.CspRoles); err != nil {
+		return nil, err
+	}
 	var createdRoles []*model.CspRole
 	for _, cspRoleReq := range req.CspRoles {
 		createdRole, err := s.CreateCspRole(&cspRoleReq)
@@ -639,15 +421,6 @@ func (s *CspRoleService) CreateCspRoles(req *model.CreateCspRolesRequest) ([]*mo
 		createdRoles = append(createdRoles, createdRole)
 	}
 	return createdRoles, nil
-}
-
-// GetCspRoleByName 이름으로 CSP 역할을 조회합니다.
-func (s *CspRoleService) GetCspRoleByName(roleName string, cspType string) (*model.CspRole, error) {
-	role, err := s.cspRoleRepo.GetCspRoleByName(roleName, cspType)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get CSP role by name: %w", err)
-	}
-	return role, nil
 }
 
 // 이름으로 cspRole 목록을 조회합니다. 같은이름의 다른 cspType의 cspRole도 조회합니다.

@@ -20,7 +20,7 @@ import (
 	"github.com/m-cmp/mc-iam-manager/middleware"
 	"github.com/m-cmp/mc-iam-manager/util"
 
-	// "github.com/m-cmp/mc-iam-manager/repository" // Removed unused import
+	"github.com/m-cmp/mc-iam-manager/repository"
 
 	// Ensure YAML is imported
 	"gorm.io/driver/postgres"
@@ -34,7 +34,7 @@ import (
 )
 
 // @title MC IAM Manager API
-// @version 0.7.3
+// @version 0.7.4
 // @description MC IAM Manager API Documentation
 // @BasePath /
 // @securityDefinitions.apikey BearerAuth
@@ -84,6 +84,7 @@ func main() {
 		&model.UserWorkspaceRole{},
 		&model.CspAccount{},
 		&model.CspIdpConfig{},
+		&model.CspSamlRolePair{},
 		&model.CspRole{},
 		&model.CspPolicy{},
 		&model.CspRolePolicyMapping{},
@@ -103,6 +104,11 @@ func main() {
 		&model.Company{},
 	); err != nil {
 		log.Fatalf("Failed to migrate database: %v", err)
+	}
+
+	// 직접 배정 (user_id, workspace_id) 유니크 인덱스 — 기존 중복이 있으면 경고만 남기고 기동 계속 (IAM-BUG-050)
+	if _, err := repository.EnsureUserWorkspaceRoleUniqueIndex(db); err != nil {
+		log.Printf("[WARN] %v", err)
 	}
 
 	// Keycloak 초기화
@@ -131,8 +137,10 @@ func main() {
 	// CSP 관리 핸들러 초기화
 	cspAccountHandler := handler.NewCspAccountHandler(db)
 	cspIdpConfigHandler := handler.NewCspIdpConfigHandler(db)
+	keycloakSamlSetupHandler := handler.NewKeycloakSamlSetupHandler(db)
 	cspPolicyHandler := handler.NewCspPolicyHandler(db)
 	cspIAMHandler := handler.NewCspIAMHandler(db)
+	cspTargetRoleHandler := handler.NewCspTargetRoleHandler(db)
 	cspValidationHandler := handler.NewCspValidationHandler(db)
 
 	// 조직 핸들러 초기화
@@ -226,6 +234,8 @@ func main() {
 		setup.GET("/backup-role-permissions", adminHandler.BackupRolePermissions, middleware.PlatformAdminMiddleware)
 		setup.POST("/restore-role-permissions", adminHandler.RestoreRolePermissions, middleware.PlatformAdminMiddleware)
 		setup.POST("/initial-organizations", organizationHandler.SetupInitialOrganizations, middleware.PlatformAdminMiddleware)
+		setup.POST("/keycloak-saml", keycloakSamlSetupHandler.SetupKeycloakSaml, middleware.PlatformAdminMiddleware)
+		setup.POST("/keycloak-saml/role-pairs/sync", keycloakSamlSetupHandler.SyncSamlRolePairs, middleware.PlatformAdminMiddleware)
 		setup.POST("/migrate-kc-group-identifiers", organizationHandler.MigrateKeycloakGroupIdentifiers, middleware.PlatformAdminMiddleware)
 	}
 
@@ -474,6 +484,7 @@ func main() {
 		cspAccounts.PUT("/id/:accountId", cspAccountHandler.UpdateCspAccount, middleware.PlatformAdminMiddleware)
 		cspAccounts.DELETE("/id/:accountId", cspAccountHandler.DeleteCspAccount, middleware.PlatformAdminMiddleware)
 		cspAccounts.POST("/id/:accountId/validate", cspAccountHandler.ValidateCspAccount, middleware.PlatformAdminMiddleware)
+		cspAccounts.GET("/id/:accountId/readiness", cspAccountHandler.GetCspAccountReadiness)
 		cspAccounts.POST("/id/:accountId/activate", cspAccountHandler.ActivateCspAccount, middleware.PlatformAdminMiddleware)
 		cspAccounts.POST("/id/:accountId/deactivate", cspAccountHandler.DeactivateCspAccount, middleware.PlatformAdminMiddleware)
 	}
@@ -491,6 +502,9 @@ func main() {
 		cspIdpConfigs.POST("/id/:configId/deactivate", cspIdpConfigHandler.DeactivateCspIdpConfig, middleware.PlatformAdminMiddleware)
 		cspIdpConfigs.GET("/summary", cspIdpConfigHandler.GetCspIdpSummary)
 		cspIdpConfigs.POST("/health-check", cspIdpConfigHandler.BulkHealthCheck, middleware.PlatformAdminMiddleware)
+		// 그 Config 에 소속된 대상 CSP Role 신뢰 정책 일괄 확인·재동기화 (IAM-TECH-045 M2). check 는 /roles/csp/check 와 같은 등급
+		cspIdpConfigs.POST("/id/:configId/trust-policy/check", cspTargetRoleHandler.CheckIdpConfigTrustPolicy, middleware.PlatformRoleMiddleware(middleware.Write))
+		cspIdpConfigs.POST("/id/:configId/trust-policy/sync", cspTargetRoleHandler.SyncIdpConfigTrustPolicy, middleware.PlatformAdminMiddleware)
 	}
 
 	// 조직 관리 라우트 (admin 이상)
@@ -573,7 +587,13 @@ func main() {
 		cspPolicies.GET("/role/:roleId", cspPolicyHandler.GetRolePolicies)
 	}
 
-	// CSP IAM 직접 관리 라우트 (CSP IAM Role CRUD)
+	// 대상 CSP Role (IAM-TECH-045 M2, 기존 /roles/csp 이전은 IAM-TECH-055)
+	cspTargetRoles := api.Group("/csp-target-roles", middleware.PlatformRoleMiddleware(middleware.Read))
+	{
+		cspTargetRoles.POST("/id/:roleId/trust-policy/sync", cspTargetRoleHandler.SyncTrustPolicy, middleware.PlatformAdminMiddleware)
+	}
+
+	// CSP IAM 직접 관리 라우트 (CSP IAM Role CRUD) — 쓰기는 IAM-BUG-046 으로 막힘(400), GET 만 동작
 	cspIAM := api.Group("/csp/iam", middleware.PlatformAdminMiddleware)
 	{
 		cspIAM.POST("/roles", cspIAMHandler.CreateIAMRole)

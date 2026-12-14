@@ -26,7 +26,7 @@ func (CspAccount) TableName() string {
 // AWS AccountInfo 예시:
 //
 //	{
-//	  "account_id": "050864702683",
+//	  "account_id": "123456789012",
 //	  "alias": "my-aws-account",
 //	  "region": "ap-northeast-2"
 //	}
@@ -133,6 +133,8 @@ type CspAccountValidationResult struct {
 	Valid       bool   `json:"valid"`
 	Detail      string `json:"detail,omitempty"`
 	Error       string `json:"error,omitempty"`
+	// TrustPolicy AWS OIDC·SAML Role 의 신뢰 정책 판정 (진단 API 와 같은 판정)
+	TrustPolicy *TrustPolicyCheck `json:"trust_policy,omitempty"`
 }
 
 // CspAccountValidationResponse CSP 계정 인프라 검증 응답

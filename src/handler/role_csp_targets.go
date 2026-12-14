@@ -24,6 +24,28 @@ type cspRoleResult struct {
 	CspRoleID   uint                 `json:"cspRoleId,omitempty"`
 	ErrorCode   string               `json:"errorCode,omitempty"` // invalid_request | protected | csp_error
 	Error       string               `json:"error,omitempty"`
+	// SamlPair 서비스 계정 방식 SAML Role 의 사용자용 Role 쌍 반영 결과 (IAM-TECH-058). 실패해도 매핑은 성공이다
+	SamlPair *model.SamlPairOutcome `json:"samlPair,omitempty"`
+}
+
+// syncSamlPair 사용자용 Role 쌍을 맞춘다. DB 오류도 매핑을 실패로 바꾸지 않고 warnings 로 알린다
+func (h *RoleHandler) syncSamlPair(cspRoleID uint) (*model.SamlPairOutcome, []string) {
+	if h.samlPairs == nil {
+		return nil, nil
+	}
+	pair, warnings, err := h.samlPairs.SyncRolePair(cspRoleID)
+	if err != nil {
+		log.Printf("[WARN] CSP role %d: SAML role pair sync failed: %v", cspRoleID, err)
+		warnings = append(warnings, fmt.Sprintf("CSP role %d: the SAML role pair could not be checked: %v; retry with POST /api/setup/keycloak-saml/role-pairs/sync", cspRoleID, err))
+	}
+	return pair, warnings
+}
+
+func nonNilStrings(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
 }
 
 // roleSaveResponse Master Role 저장 응답. 역할 필드는 그대로 두고 cspRoleResults·warnings 를 덧붙인다.
@@ -173,6 +195,10 @@ func (h *RoleHandler) applyCspRoleTargets(roleID uint, reqs []model.CreateCspRol
 				continue
 			}
 			r.CspRoleID, r.Result = m.CspRoleID, service.TargetResultUnchanged
+			// 다시 저장하면 쌍도 다시 맞춘다
+			var warnings []string
+			r.SamlPair, warnings = h.syncSamlPair(m.CspRoleID)
+			resp.Warnings = append(resp.Warnings, warnings...)
 			resp.CspRoleResults = append(resp.CspRoleResults, r)
 			continue
 		}
@@ -198,6 +224,9 @@ func (h *RoleHandler) applyCspRoleTargets(roleID uint, reqs []model.CreateCspRol
 			resp.Warnings = append(resp.Warnings, fmt.Sprintf("%s: not mapped: %s", req.CspRoleName, r.Error))
 		} else {
 			r.Result = result
+			var warnings []string
+			r.SamlPair, warnings = h.syncSamlPair(role.ID)
+			resp.Warnings = append(resp.Warnings, warnings...)
 		}
 		resp.CspRoleResults = append(resp.CspRoleResults, r)
 	}
@@ -211,6 +240,8 @@ type checkCspRolesRequest struct {
 // CheckCspRoles godoc
 // @Summary Check target CSP roles
 // @Description 대상 CSP Role 이 IAM(DB)·CSP 에 있는지만 확인한다. DB·CSP 에 쓰지 않는다.
+// @Description exists_in_db·exists_in_csp 인 aws Role 에는 trustPolicy(신뢰 정책 판정)를 붙인다: 소속 IdP Config 로 만든 기대값(Federated·Action·aud, OIDC·SAML)과 AWS 실제 신뢰 정책 비교.
+// @Description trustPolicy.status: ok | missing | mismatch | not_found | error, statements[] 인증 방식별 판정, extra[] IAM 이 쓰지 않은 statement(정보성). 판정이 나빠도 항목 status 는 바뀌지 않는다.
 // @Tags roles
 // @Accept json
 // @Produce json

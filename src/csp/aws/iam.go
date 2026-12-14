@@ -94,7 +94,7 @@ func getSecurityToken(accessToken, roleArn string) (*AssumeRoleWithWebIdentityRe
 	params.Add("WebIdentityToken", accessToken)
 
 	params.Add("RoleArn", roleArn)
-	//params.Add("RoleArn", "arn:aws:iam::050864702683:role/test-oidc-readonlyrole") // 고정된 role ARN 사용
+	//params.Add("RoleArn", "arn:aws:iam::123456789012:role/test-oidc-readonlyrole") // 고정된 role ARN 사용
 	params.Add("RoleSessionName", "IAMManagerSession")
 	params.Add("DurationSeconds", "3600")
 
@@ -248,82 +248,6 @@ func (c *AWSIAMClient) DetachRolePolicy(ctx context.Context, roleName string, po
 	_, err := c.client.DetachRolePolicy(ctx, input)
 	if err != nil {
 		return fmt.Errorf("failed to detach role policy: %w", err)
-	}
-
-	return nil
-}
-
-// ListRolePolicies IAM 역할에 연결된 정책 목록 조회
-func (c *AWSIAMClient) ListRolePolicies(ctx context.Context, roleName string) ([]string, error) {
-	input := &iam.ListAttachedRolePoliciesInput{
-		RoleName: aws.String(roleName),
-	}
-
-	result, err := c.client.ListAttachedRolePolicies(ctx, input)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list role policies: %w", err)
-	}
-
-	policies := make([]string, 0, len(result.AttachedPolicies))
-	for _, policy := range result.AttachedPolicies {
-		policies = append(policies, *policy.PolicyName)
-	}
-
-	return policies, nil
-}
-
-// GetRolePolicy IAM 역할의 특정 정책 조회
-func (c *AWSIAMClient) GetRolePolicy(ctx context.Context, roleName string, policyName string) (*csp.RolePolicy, error) {
-	input := &iam.GetRolePolicyInput{
-		RoleName:   aws.String(roleName),
-		PolicyName: aws.String(policyName),
-	}
-
-	result, err := c.client.GetRolePolicy(ctx, input)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get role policy: %w", err)
-	}
-
-	var policy csp.RolePolicy
-	if err := json.Unmarshal([]byte(*result.PolicyDocument), &policy); err != nil {
-		return nil, fmt.Errorf("failed to parse policy document: %w", err)
-	}
-
-	return &policy, nil
-}
-
-// PutRolePolicy IAM 역할에 정책 추가/수정
-func (c *AWSIAMClient) PutRolePolicy(ctx context.Context, roleName string, policyName string, policy *csp.RolePolicy) error {
-	// 정책 문서를 JSON 문자열로 변환
-	policyDocument, err := json.Marshal(policy)
-	if err != nil {
-		return fmt.Errorf("failed to marshal policy document: %w", err)
-	}
-
-	input := &iam.PutRolePolicyInput{
-		RoleName:       aws.String(roleName),
-		PolicyName:     aws.String(policyName),
-		PolicyDocument: aws.String(string(policyDocument)),
-	}
-
-	_, err = c.client.PutRolePolicy(ctx, input)
-	if err != nil {
-		return fmt.Errorf("failed to put role policy: %w", err)
-	}
-
-	return nil
-}
-
-// DeleteRolePolicy IAM 역할에서 정책 삭제
-func (c *AWSIAMClient) DeleteRolePolicy(ctx context.Context, roleName string, policyName string) error {
-	input := &iam.DeleteRolePolicyInput{
-		RoleName:   aws.String(roleName),
-		PolicyName: aws.String(policyName),
-	}
-
-	_, err := c.client.DeleteRolePolicy(ctx, input)
-	if err != nil {
-		return fmt.Errorf("failed to delete role policy: %w", err)
 	}
 
 	return nil

@@ -331,9 +331,9 @@ serviceActions:
             description: ""
     mc-iam-manager:
         _meta:
-            version: 0.7.3
+            version: 0.7.4
             repository: https://github.com/m-cmp/mc-iam-manager
-            generatedAt: "2026-11-20T05:07:29Z"
+            generatedAt: "2026-11-25T07:39:57Z"
         CreateFrameworkService:
             method: post
             resourcePath: /api/mcmp-apis
@@ -446,6 +446,10 @@ serviceActions:
             method: put
             resourcePath: /api/users/me/password
             description: Change the authenticated user's own password. Requires current password for verification.
+        checkCspIdpConfigTrustPolicy:
+            method: post
+            resourcePath: /api/csp-idp-configs/id/{configId}/trust-policy/check
+            description: Check every CSP target role of the IdP config against the statement of this IdP config's auth method. Nothing is written. Management roles (protected) and non-aws roles (invalid_request) are reported and skipped.
         checkCspRoles:
             method: post
             resourcePath: /api/roles/csp/check
@@ -654,6 +658,10 @@ serviceActions:
             method: get
             resourcePath: /api/csp-accounts/id/{accountId}
             description: Retrieve CSP account details by ID
+        getCspAccountReadiness:
+            method: get
+            resourcePath: /api/csp-accounts/id/{accountId}/readiness
+            description: CSP 계정의 임시자격증명 연동 준비 상태를 단계별로 반환합니다 (쓰기 없음).
         getCspIAMRole:
             method: get
             resourcePath: /api/csp/iam/roles/{roleName}
@@ -1061,7 +1069,7 @@ serviceActions:
         migrateKeycloakGroupIdentifiers:
             method: post
             resourcePath: /api/setup/migrate-kc-group-identifiers
-            description: 각 조직의 Keycloak 그룹 식별자를 레거시 조직명 기준에서 유일성이 보장되는 organization_code 기준으로 이관합니다(IAM-BUG-029). 멱등성 보장 — 여러 번 호출해도 안전합니다.
+            description: 각 조직의 Keycloak 그룹 식별자를 레거시 조직명 기준에서 유일성이 보장되는 organization_code 기준으로 이관합니다. 멱등성 보장 — 여러 번 호출해도 안전합니다.
         moveOrganization:
             method: put
             resourcePath: /api/organizations/id/{organizationId}/move
@@ -1174,6 +1182,18 @@ serviceActions:
             method: post
             resourcePath: /api/csp-policies/sync
             description: Synchronize policies from the CSP cloud
+        setupKeycloakSaml:
+            method: post
+            resourcePath: /api/setup/keycloak-saml
+            description: Creates only the missing Keycloak exchange clients, SAML clients and token-exchange policies for AWS SAML, registers the management role pair of an IdP config, and reports differences and policy guidance without changing existing settings.
+        syncCspIdpConfigTrustPolicy:
+            method: post
+            resourcePath: /api/csp-idp-configs/id/{configId}/trust-policy/sync
+            description: Sync every CSP target role of the IdP config with the statement of this IdP config's auth method (same rules as the single-role sync). dryRun is true by default.
+        syncCspTargetRoleTrustPolicy:
+            method: post
+            resourcePath: /api/csp-target-roles/id/{roleId}/trust-policy/sync
+            description: Compare the AWS trust policy of the target role with the expected statements built from its IdP config and fix only what differs. dryRun is true by default.
         syncMcmpAPIs:
             method: post
             resourcePath: /api/setup/sync-mcmp-apis
@@ -1182,6 +1202,10 @@ serviceActions:
             method: post
             resourcePath: /api/setup/sync-projects
             description: mc-infra-manager의 네임스페이스 목록을 조회하여 로컬 DB에 없는 프로젝트를 추가합니다.
+        syncSamlRolePairs:
+            method: post
+            resourcePath: /api/setup/keycloak-saml/role-pairs/sync
+            description: For AWS SAML CSP roles whose IdP config has saml_client_id, computes from the role mappings which user role pairs must exist in Keycloak and fixes them. dryRun is true by default.
         testCallGetAllNs:
             method: get
             resourcePath: /api/mcmp-apis/test/mc-infra-manager/getallns

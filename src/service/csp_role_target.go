@@ -59,6 +59,8 @@ type awsRoleAPI interface {
 	GetRole(ctx context.Context, params *iam.GetRoleInput, optFns ...func(*iam.Options)) (*iam.GetRoleOutput, error)
 	CreateRole(ctx context.Context, params *iam.CreateRoleInput, optFns ...func(*iam.Options)) (*iam.CreateRoleOutput, error)
 	GetOpenIDConnectProvider(ctx context.Context, params *iam.GetOpenIDConnectProviderInput, optFns ...func(*iam.Options)) (*iam.GetOpenIDConnectProviderOutput, error)
+	GetSAMLProvider(ctx context.Context, params *iam.GetSAMLProviderInput, optFns ...func(*iam.Options)) (*iam.GetSAMLProviderOutput, error)
+	UpdateAssumeRolePolicy(ctx context.Context, params *iam.UpdateAssumeRolePolicyInput, optFns ...func(*iam.Options)) (*iam.UpdateAssumeRolePolicyOutput, error)
 	DeleteRole(ctx context.Context, params *iam.DeleteRoleInput, optFns ...func(*iam.Options)) (*iam.DeleteRoleOutput, error)
 }
 
@@ -69,11 +71,14 @@ var awsRolePollInterval = time.Second
 var awsRoleNamePattern = regexp.MustCompile(`^[\w+=,.@-]{1,64}$`)
 
 // NormalizeTargetCspRoleName 요청 cspRoleName 을 대상 CSP Role 이름으로 정규화한다.
-// 비어 있으면 요청 오류(자동 명명하지 않음, IAM-BUG-043). mciam- 접두사가 없으면 붙인다.
+// 비어 있거나 mciam- 접두사뿐이면 요청 오류(자동 명명하지 않음, IAM-BUG-043·062). mciam- 접두사가 없으면 붙인다.
 func NormalizeTargetCspRoleName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", cspRoleRequestErrorf("cspRoleName is required")
+	}
+	if name == constants.CspRoleNamePrefix {
+		return "", cspRoleRequestErrorf("cspRoleName needs a name after the %q prefix", name)
 	}
 	if !strings.HasPrefix(name, constants.CspRoleNamePrefix) {
 		name = constants.CspRoleNamePrefix + name
@@ -85,6 +90,19 @@ func validateTargetCspRoleName(name, cspType string) error {
 	if cspType == "aws" && !awsRoleNamePattern.MatchString(name) {
 		return cspRoleRequestErrorf("invalid AWS role name %q: 1-64 characters of letters, digits and +=,.@_-", name)
 	}
+	return nil
+}
+
+// normalizeCreateCspRoleName 생성 요청의 이름을 정규화하고 검사한다. 길이는 접두사를 붙인 최종 이름으로 본다 (IAM-BUG-062)
+func normalizeCreateCspRoleName(req *model.CreateCspRoleRequest) error {
+	name, err := NormalizeTargetCspRoleName(req.CspRoleName)
+	if err != nil {
+		return err
+	}
+	if err := validateTargetCspRoleName(name, req.CspType); err != nil {
+		return err
+	}
+	req.CspRoleName = name
 	return nil
 }
 
@@ -191,23 +209,17 @@ func isAwsNoSuchEntity(err error) bool {
 	return errors.As(err, &nse)
 }
 
-// awsRoleClientFor 소속 Config 기준 관리용 AWS IAM 클라이언트. 테스트는 awsRoleClient 를 바꿔 끼운다.
+// awsRoleClientFor 소속 Config 기준 관리용 AWS IAM 클라이언트 (IAM-TECH-045 M2: system 자격증명 대신 Config 의 관리용 Role, Config 별 캐시).
+// 소속 Config 가 SAML 이거나 관리용 Role 을 assume 할 수 없으면 같은 계정의 활성 aws OIDC Config 를 쓴다. 테스트는 awsRoleClient 를 바꿔 끼운다.
 func (s *CspRoleService) awsRoleClientFor(cfg *model.CspIdpConfig) (awsRoleAPI, error) {
 	if s.awsRoleClient != nil {
 		return s.awsRoleClient(cfg)
 	}
-	issuedBy := "system"
-	credential, err := s.tempCredentialRepo.GetOrCreateValidCredential("aws", "oidc", "ap-northeast-2", nil, issuedBy, func() (*model.TempCredential, error) {
-		return s.createNewAwsCredential(issuedBy)
-	})
+	mgmt, err := managementConfigFor(s.cspIdpConfigRepo, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get or create valid credential: %v", err)
+		return nil, err
 	}
-	awsCfg, err := s.createAwsConfigWithTempCredential(credential)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create AWS config with temp credential: %v", err)
-	}
-	return iam.NewFromConfig(awsCfg), nil
+	return managementIamClient(context.TODO(), NewCspIdpConfigService(s.db, s.keycloakService), mgmt)
 }
 
 // ensureAwsRole AWS 에 Role 이 있으면 등록, NoSuchEntity 일 때만 소속 Config 기반 신뢰 정책으로 생성한다.
@@ -262,6 +274,10 @@ func (s *CspRoleService) ensureAwsRole(api awsRoleAPI, req *model.CreateCspRoleR
 	if getErr == nil {
 		role.IdpIdentifier = resolveIdpIdentifier(role.Name, req.IdpIdentifier, idpConfig,
 			federatedFromTrustPolicy(aws.ToString(got.Role.AssumeRolePolicyDocument)))
+		// AWS 에 이미 있던 Role 을 등록한다 (IAM-BUG-057). IAM 이 만든 기존 레코드는 출처를 바꾸지 않는다
+		if role.Origin == "" {
+			role.Origin = model.CspRoleOriginRegistered
+		}
 		if role.ID == 0 {
 			role.Status = "created"
 			if err := s.cspRoleRepo.CreateCspRoleRecord(role); err != nil {
@@ -297,6 +313,8 @@ func (s *CspRoleService) ensureAwsRole(api awsRoleAPI, req *model.CreateCspRoleR
 	}); err != nil {
 		return fail(fmt.Errorf("failed to create AWS role %s: %w", req.CspRoleName, err))
 	}
+	// IAM 이 AWS 에 만든 Role (IAM-BUG-057, IAM-BUG-051 재생성 포함)
+	role.Origin = model.CspRoleOriginCreated
 	for i := 0; i < 30; i++ {
 		time.Sleep(awsRolePollInterval)
 		res, err := api.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(req.CspRoleName)})
@@ -326,6 +344,9 @@ func (s *CspRoleService) ResolveTargetCspRole(req *model.CreateCspRoleRequest) (
 	if err := validateTargetCspRoleName(name, req.CspType); err != nil {
 		return nil, "", err
 	}
+	if err := s.guardUserSamlClient(req.ExtendedConfig); err != nil {
+		return nil, "", err
+	}
 
 	if err := s.GuardNotManagementRole(name, "", "mapped"); err != nil {
 		return nil, "", err
@@ -347,6 +368,9 @@ func (s *CspRoleService) ResolveTargetCspRole(req *model.CreateCspRoleRequest) (
 	case existing != nil && existing.Status != "failed":
 		role = existing
 	case req.CspType == "aws":
+		if err := s.guardMappedAuthMethod(existing, idpConfig); err != nil {
+			return nil, "", err
+		}
 		api, err := s.awsRoleClientFor(idpConfig)
 		if err != nil {
 			return nil, "", err
@@ -376,6 +400,8 @@ type CspRoleCheckResult struct {
 	CspRoleID   uint   `json:"cspRoleId,omitempty"`
 	Arn         string `json:"arn,omitempty"`
 	Message     string `json:"message,omitempty"`
+	// TrustPolicy AWS 신뢰 정책 판정 (exists_in_db·exists_in_csp 인 aws Role, IAM-TECH-045 M2). 판정이 실패해도 status 는 바꾸지 않는다
+	TrustPolicy *model.TrustPolicyCheck `json:"trustPolicy,omitempty"`
 }
 
 // CheckTargetCspRole 대상 CSP Role 이 어디에 있는지만 확인한다. DB·AWS 어디에도 쓰지 않는다.
@@ -395,7 +421,7 @@ func (s *CspRoleService) CheckTargetCspRole(req model.CreateCspRoleRequest) CspR
 	out.CspRoleName = name
 	req.CspRoleName = name
 
-	if protected, cfg, err := s.isManagementRole(name, ""); err != nil {
+	if protected, cfg, err := isManagementRole(s.cspIdpConfigRepo, name, ""); err != nil {
 		out.Status, out.Message = TargetCheckError, err.Error()
 		return out
 	} else if protected {
@@ -417,6 +443,9 @@ func (s *CspRoleService) CheckTargetCspRole(req model.CreateCspRoleRequest) CspR
 	}
 	if existing != nil && existing.Status != "failed" {
 		out.Status, out.CspRoleID, out.Arn = TargetCheckExistsInDB, existing.ID, existing.IamIdentifier
+		if existing.CspType == "aws" {
+			out.TrustPolicy = s.VerifyTargetTrustPolicy(context.TODO(), existing)
+		}
 		return out
 	}
 	if req.CspType != "aws" {
@@ -433,6 +462,9 @@ func (s *CspRoleService) CheckTargetCspRole(req model.CreateCspRoleRequest) CspR
 	switch {
 	case err == nil:
 		out.Status, out.Arn = TargetCheckExistsInCsp, aws.ToString(got.Role.Arn)
+		// 아직 등록 전: 요청의 인증 방식과 소속 Config 로 기대값을 만든다
+		exp := newTrustExpectation(string(requestAuthMethod(&req)), idpConfig)
+		out.TrustPolicy = evaluateTrustPolicy(name, aws.ToString(got.Role.AssumeRolePolicyDocument), []trustExpectation{exp})
 	case isAwsNoSuchEntity(err):
 		out.Status = TargetCheckNotFound
 		if _, _, terr := buildAwsTrustPolicy(&req, idpConfig); terr != nil {
