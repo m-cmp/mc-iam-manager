@@ -2451,12 +2451,14 @@ definitions:
     - INACTIVE
     - WITHDRAWAL_REQUESTED
     - WITHDRAWN
+    - REJECTED
     type: string
     x-enum-varnames:
     - UserStatusActive
     - UserStatusInactive
     - UserStatusWithdrawalRequested
     - UserStatusWithdrawn
+    - UserStatusRejected
   model.UserStatusRequest:
     properties:
       id:
@@ -9715,7 +9717,8 @@ paths:
       - users
   /api/users/id/{userId}/activate:
     put:
-      description: Reactivate a deactivated user account (INACTIVE → ACTIVE).
+      description: Reactivate a deactivated user account (INACTIVE → ACTIVE). Users
+        in any other status return 400.
       operationId: activateUser
       parameters:
       - description: User DB ID
@@ -9757,8 +9760,9 @@ paths:
       - users
   /api/users/id/{userId}/deactivate:
     put:
-      description: Deactivate a user account (ACTIVE → INACTIVE). Keycloak login is
-        disabled.
+      description: |-
+        Deactivate a user account (ACTIVE → INACTIVE). Keycloak login is disabled.
+        Only approved users (status ACTIVE and enabled in Keycloak) can be deactivated. Users who are pending approval, rejected, withdrawn, or have requested withdrawal return 409.
       operationId: deactivateUser
       parameters:
       - description: User DB ID
@@ -9770,7 +9774,7 @@ paths:
         "204":
           description: No Content
         "400":
-          description: Bad Request
+          description: Invalid ID, self-deactivation, or user already inactive
           schema:
             additionalProperties:
               type: string
@@ -9783,6 +9787,12 @@ paths:
             type: object
         "404":
           description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: User is not an approved active user
           schema:
             additionalProperties:
               type: string
@@ -10102,15 +10112,19 @@ paths:
     post:
       consumes:
       - application/json
-      description: Update user status (active/inactive)
+      description: |-
+        Approve or reject a user who signed up and is waiting for approval.
+        - `approved`: enable the user in Keycloak. Only users pending approval or REJECTED can be approved; a rejected user becomes ACTIVE again. Approving a user who is already approved succeeds without changes. INACTIVE, WITHDRAWAL_REQUESTED and WITHDRAWN users return 409 (use the activate API to reactivate an INACTIVE user).
+        - `disabled` (or `rejected`): reject the user. The user must be pending approval (status ACTIVE and disabled in Keycloak). The status becomes REJECTED and the user stays disabled in Keycloak. Rejecting a user that is already REJECTED succeeds without changes.
+        Any other value returns 400. To deactivate or reactivate an approved user, use the deactivate and activate APIs.
       operationId: updateUserStatus
       parameters:
-      - description: User ID
+      - description: User DB ID
         in: path
-        name: id
+        name: userId
         required: true
         type: string
-      - description: User Status
+      - description: 'status: approved | disabled | rejected'
         in: body
         name: status
         required: true
@@ -10119,18 +10133,22 @@ paths:
       produces:
       - application/json
       responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/model.User'
+        "204":
+          description: No Content
         "400":
-          description: Bad Request
+          description: Invalid ID, invalid body, or unsupported status value
           schema:
             additionalProperties:
               type: string
             type: object
-        "404":
-          description: Not Found
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: The user's current status does not allow approval or rejection
           schema:
             additionalProperties:
               type: string
@@ -10143,7 +10161,7 @@ paths:
             type: object
       security:
       - BearerAuth: []
-      summary: Update user status
+      summary: Approve or reject a user pending approval
       tags:
       - users
   /api/users/id/{userId}/withdraw:

@@ -10788,7 +10788,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Reactivate a deactivated user account (INACTIVE → ACTIVE).",
+                "description": "Reactivate a deactivated user account (INACTIVE → ACTIVE). Users in any other status return 400.",
                 "tags": [
                     "users"
                 ],
@@ -10853,7 +10853,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Deactivate a user account (ACTIVE → INACTIVE). Keycloak login is disabled.",
+                "description": "Deactivate a user account (ACTIVE → INACTIVE). Keycloak login is disabled.\nOnly approved users (status ACTIVE and enabled in Keycloak) can be deactivated. Users who are pending approval, rejected, withdrawn, or have requested withdrawal return 409.",
                 "tags": [
                     "users"
                 ],
@@ -10873,7 +10873,7 @@ const docTemplate = `{
                         "description": "No Content"
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "Invalid ID, self-deactivation, or user already inactive",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -10892,6 +10892,15 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "User is not an approved active user",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -11381,7 +11390,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update user status (active/inactive)",
+                "description": "Approve or reject a user who signed up and is waiting for approval.\n- ` + "`" + `approved` + "`" + `: enable the user in Keycloak. Only users pending approval or REJECTED can be approved; a rejected user becomes ACTIVE again. Approving a user who is already approved succeeds without changes. INACTIVE, WITHDRAWAL_REQUESTED and WITHDRAWN users return 409 (use the activate API to reactivate an INACTIVE user).\n- ` + "`" + `disabled` + "`" + ` (or ` + "`" + `rejected` + "`" + `): reject the user. The user must be pending approval (status ACTIVE and disabled in Keycloak). The status becomes REJECTED and the user stays disabled in Keycloak. Rejecting a user that is already REJECTED succeeds without changes.\nAny other value returns 400. To deactivate or reactivate an approved user, use the deactivate and activate APIs.",
                 "consumes": [
                     "application/json"
                 ],
@@ -11391,18 +11400,18 @@ const docTemplate = `{
                 "tags": [
                     "users"
                 ],
-                "summary": "Update user status",
+                "summary": "Approve or reject a user pending approval",
                 "operationId": "updateUserStatus",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "User ID",
-                        "name": "id",
+                        "description": "User DB ID",
+                        "name": "userId",
                         "in": "path",
                         "required": true
                     },
                     {
-                        "description": "User Status",
+                        "description": "status: approved | disabled | rejected",
                         "name": "status",
                         "in": "body",
                         "required": true,
@@ -11412,14 +11421,11 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/model.User"
-                        }
+                    "204": {
+                        "description": "No Content"
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "Invalid ID, invalid body, or unsupported status value",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -11427,8 +11433,17 @@ const docTemplate = `{
                             }
                         }
                     },
-                    "404": {
-                        "description": "Not Found",
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "The user's current status does not allow approval or rejection",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -17432,13 +17447,15 @@ const docTemplate = `{
                 "ACTIVE",
                 "INACTIVE",
                 "WITHDRAWAL_REQUESTED",
-                "WITHDRAWN"
+                "WITHDRAWN",
+                "REJECTED"
             ],
             "x-enum-varnames": [
                 "UserStatusActive",
                 "UserStatusInactive",
                 "UserStatusWithdrawalRequested",
-                "UserStatusWithdrawn"
+                "UserStatusWithdrawn",
+                "UserStatusRejected"
             ]
         },
         "model.UserStatusRequest": {
