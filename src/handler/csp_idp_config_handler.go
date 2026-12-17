@@ -28,6 +28,7 @@ func NewCspIdpConfigHandler(db *gorm.DB) *CspIdpConfigHandler {
 // @Summary Create CSP IDP config
 // @Description Create a new CSP IDP configuration
 // @Description SECRET_KEY: config must have the required keys of the account's CSP (see POST /api/workspaces/temporary-credentials); 400 when a key is missing or the gcp service_account_key_json is not a valid key.
+// @Description aws SECRET_KEY cannot be saved: 400 `aws does not use SECRET_KEY; use an OIDC or SAML IdP config for aws`. aws uses OIDC or SAML.
 // @Description For an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).
 // @Tags csp-idp-configs
 // @Accept json
@@ -137,7 +138,7 @@ func (h *CspIdpConfigHandler) GetCspIdpConfigByID(c echo.Context) error {
 // UpdateCspIdpConfig godoc
 // @Summary Update CSP IDP config
 // @Description Update CSP IDP configuration details
-// @Description SECRET_KEY: when config is sent, the same required-key check as create applies (400).
+// @Description SECRET_KEY: when config is sent, the same checks as create apply (400), including the aws SECRET_KEY block. Updates without config (name, description, is_active) are not checked.
 // @Description When saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.
 // @Tags csp-idp-configs
 // @Accept json

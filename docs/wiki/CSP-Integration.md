@@ -44,7 +44,7 @@ From the dispatcher `GetTemporaryCredentials` in [src/service/csp_credential_ser
 
 | CSP | Temp credential via OIDC | via SAML | SECRET_KEY | Server-side IAM role create | Validate API (`/credentials/validate`) | Credential returned |
 |---|---|---|---|---|---|---|
-| AWS | STS `AssumeRoleWithWebIdentity` | STS `AssumeRoleWithSAML` | yes | yes (`mciam-` prefix, trust policy generated) | OIDC, SAML, SECRET_KEY | access key, secret, session token |
+| AWS | STS `AssumeRoleWithWebIdentity` | STS `AssumeRoleWithSAML` | no (cannot be saved; existing configs still issue) | yes (`mciam-` prefix, trust policy generated) | OIDC, SAML, SECRET_KEY | access key, secret, session token |
 | GCP | STS token exchange + `generateAccessToken` (WIF) | same, `saml2` subject | yes | no (DB record only) | OIDC | OAuth2 access token |
 | Alibaba | STS `AssumeRoleWithOIDC` | STS `AssumeRoleWithSAML` | yes | no | — | access key, secret, security token |
 | Azure | `login.microsoftonline.com` federated credential | — | yes | no | — | ARM access token |
@@ -60,7 +60,7 @@ When the CSP role has no linked `CspIdpConfig`, AWS, GCP and Alibaba default to 
 
 | CSP | Required `config` keys | Response `credential` keys |
 |---|---|---|
-| aws | `access_key_id`, `secret_access_key` | `aws_access_key_id`, `aws_secret_access_key` |
+| aws | **Cannot be saved** (aws uses OIDC or SAML). A config stored earlier uses `access_key_id`, `secret_access_key` | `aws_access_key_id`, `aws_secret_access_key` |
 | alibaba | `access_key_id`, `secret_access_key` | `AccessKeyId`, `AccessKeySecret` |
 | tencent | `access_key_id`, `secret_access_key` | `SecretId`, `SecretKey` |
 | ncp | `access_key_id`, `secret_access_key` | `ncloud_access_key`, `ncloud_secret_key` |
@@ -74,6 +74,7 @@ When the CSP role has no linked `CspIdpConfig`, AWS, GCP and Alibaba default to 
 - The response has `longLived: true` and no `expiration` key, because a stored credential does not expire. OIDC and SAML responses carry `expiration` with the real expiry time and `longLived: false`.
 - Key-pair CSPs (aws, alibaba, tencent, ncp, ibm) also fill `accessKeyId` and `secretAccessKey` as before.
 - The same required keys are checked when an IdP config is created or its `config` is updated (400), in the CSP account readiness and validation, and when issuing (400 `invalid_request`).
+- **aws:** an aws `SECRET_KEY` IdP config cannot be created, and the `config` of an existing one cannot be updated (400 `aws does not use SECRET_KEY; use an OIDC or SAML IdP config for aws`). aws issues temporary credentials with OIDC or SAML. An aws `SECRET_KEY` config stored before this check still issues and is still checked by readiness; it can be deactivated, renamed or deleted. To allow aws `SECRET_KEY` again, clear `saveBlocked` of aws in `secretKeySpecs` ([src/service/secret_key_credential.go](https://github.com/m-cmp/mc-iam-manager/blob/main/src/service/secret_key_credential.go)).
 - Every temporary credential response has `authMethod` (`OIDC`, `SAML` or `SECRET_KEY`) and `longLived` (`true` only for `SECRET_KEY`; the `expiration` key is then omitted).
 - Stored values are not encrypted.
 
