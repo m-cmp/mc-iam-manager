@@ -1312,9 +1312,13 @@ serviceActions:
             description: Validate CSP account by checking actual CSP infrastructure (IDP provider existence, role trust policy, or credential validity) for each linked CspRole
     mc-infra-connector:
         _meta:
-            version: 0.13.2
+            version: 0.14.1
             repository: https://github.com/cloud-barista/cb-spider
-            generatedAt: "2026-09-03T04:08:54Z"
+            generatedAt: "2026-12-17T06:36:44Z"
+        add-dnsrecord:
+            method: post
+            resourcePath: /dnszone/{DNSZoneName}/record
+            description: 'Add a new record(ex: A, CNAME) to an existing Public DNS Zone.'
         add-favorite-imagespec:
             method: post
             resourcePath: /vm/imagespecfavorite
@@ -1330,7 +1334,9 @@ serviceActions:
         add-nodegroup:
             method: post
             resourcePath: /cluster/{Name}/nodegroup
-            description: Add a new Node Group to an existing Cluster.
+            description: |-
+                Add a new Node Group to an existing Cluster.
+                Malformed scaling values are rejected; omitted creation fields retain their zero values for driver validation.
         add-rule:
             method: post
             resourcePath: /securitygroup/{SGName}/rules
@@ -1378,10 +1384,16 @@ serviceActions:
             method: post
             resourcePath: /vm/imagespecrecent/bulk
             description: Import multiple VM recent records from JSON, skipping duplicates
+        change-dnsrecord:
+            method: put
+            resourcePath: /dnszone/{DNSZoneName}/record/{RecordName}
+            description: Change the value/TTL of an existing record(by Name) in a Public DNS Zone.
         change-nodegroup-scaling:
             method: put
             resourcePath: /cluster/{Name}/nodegroup/{NodeGroupName}/autoscalesize
-            description: Change the scaling settings for a Node Group in a Cluster.
+            description: |-
+                Change the scaling settings for a Node Group in a Cluster.
+                Node sizes must be non-negative integers.
         check-tcp-port:
             method: get
             resourcePath: /check/tcp
@@ -1408,6 +1420,10 @@ serviceActions:
             method: get
             resourcePath: /countdisk
             description: Get the total number of Disks across all connections.
+        count-all-dnszone:
+            method: get
+            resourcePath: /countdnszone
+            description: Get the total number of DNS Zones across all connections.
         count-all-keypair:
             method: get
             resourcePath: /countkeypair
@@ -1464,6 +1480,10 @@ serviceActions:
             method: get
             resourcePath: /countdisk/{ConnectionName}
             description: Get the total number of Disks for a specific connection.
+        count-dnszone-by-connection:
+            method: get
+            resourcePath: /countdnszone/{ConnectionName}
+            description: Get the total number of DNS Zones for a specific connection.
         count-keypair-by-connection:
             method: get
             resourcePath: /countkeypair/{ConnectionName}
@@ -1511,7 +1531,7 @@ serviceActions:
         create-cluster:
             method: post
             resourcePath: /cluster
-            description: "Create a new Cluster with specified configurations. \U0001F577️ [[Concept Guide](https://github.com/cloud-barista/cb-spider/wiki/Provider-Managed-Kubernetes-and-Driver-API)] <br> * NodeGroupList is optional, depends on CSP type: <br> &nbsp;- Type-I (e.g., Tencent, Alibaba): requires separate Node Group addition after Cluster creation. <br> &nbsp;- Type-II (e.g., Azure, NHN): mandates at least one Node Group during initial Cluster creation."
+            description: "Create a new Cluster with specified configurations. \U0001F577️ [[Concept Guide](https://github.com/cloud-barista/cb-spider/wiki/Provider-Managed-Kubernetes-and-Driver-API)] <br> * NodeGroupList is optional, depends on CSP type: <br> &nbsp;- Type-I (e.g., Tencent, Alibaba): requires separate Node Group addition after Cluster creation. <br> &nbsp;- Type-II (e.g., Azure, NHN): mandates at least one Node Group during initial Cluster creation.\nMalformed scaling values are rejected; omitted creation fields retain their zero values for driver validation."
         create-connection-config:
             method: post
             resourcePath: /connectionconfig
@@ -1520,6 +1540,10 @@ serviceActions:
             method: post
             resourcePath: /disk
             description: "Create a new Disk with the specified configuration. \U0001F577️ [[Concept Guide](https://github.com/cloud-barista/cb-spider/wiki/Disk-and-Driver-API)], [[Snapshot-MyImage,Disk Guide](https://github.com/cloud-barista/cb-spider/wiki/VM-Snapshot,-MyImage-and-Disk-Overview)]"
+        create-dnszone:
+            method: post
+            resourcePath: /dnszone
+            description: Create a new Public Authoritative DNS Zone(Hosted Zone) for the given domain name.
         create-filesystem:
             method: post
             resourcePath: /filesystem
@@ -1547,31 +1571,27 @@ serviceActions:
         create-rdbms:
             method: post
             resourcePath: /rdbms
-            description: Create a new Relational Database (RDBMS) with the specified configuration.
+            description: Create a new Relational Database (RDBMS) with the specified configuration. <br> The response never echoes back MasterUserName/MasterUserPassword -- you already supplied them in this request, so keep them yourself, e.g. alongside your SSH private key.
         create-rdbms-database:
             method: post
             resourcePath: /rdbms/{Name}/databases
-            description: Create a database inside an RDBMS instance using the CSP-native API.
+            description: Create a database inside an RDBMS instance using the CSP-native API. Charset/Collation are optional and mysql/mariadb-only; CB-Spider does not validate their value against a fixed list, only that it's safe to pass through, and support depends on the CSP driver (see field docs).
         create-s3-bucket:
             method: put
             resourcePath: /s3/{BucketName}
             description: |-
                 Creates a new S3 bucket or sets bucket configuration based on query parameters.
-
                 **Operations:**
                 - No query params: Create a new bucket
                 - ?versioning: Set versioning configuration (Enable/Suspend)
                 - ?cors: Set CORS configuration
-
                 **IMPORTANT: Choose only ONE body configuration based on query parameter:**
                 - If using ?versioning: Use VersioningConfiguration body
                 - If using ?cors: Use CORSConfiguration body
                 - If no query params: No body required (bucket creation)
-
                 **Versioning Status Values:**
                 - Enabled: Enable versioning for the bucket
                 - Suspended: Suspend versioning for the bucket
-
                 **CORS Configuration Example:**
                 - AllowedOrigin: ["*"] or ["https://example.com"]
                 - AllowedMethod: ["GET", "PUT", "POST", "DELETE", "HEAD"]
@@ -1610,10 +1630,18 @@ serviceActions:
             method: delete
             resourcePath: /cspmyimage/{Id}
             description: Delete a specified CSP MyImage.
+        delete-csp-nic:
+            method: delete
+            resourcePath: /cspnic/{Id}
+            description: Delete a specified CSP NIC that is not managed by CB-Spider.
         delete-csp-nlb:
             method: delete
             resourcePath: /cspnlb/{Id}
             description: Delete a specified CSP Network Load Balancer (NLB).
+        delete-csp-publicip:
+            method: delete
+            resourcePath: /csppublicip/{Id}
+            description: Delete a specified CSP PublicIP that is not managed by CB-Spider.
         delete-csp-rdbms:
             method: delete
             resourcePath: /csprdbms/{Id}
@@ -1634,6 +1662,10 @@ serviceActions:
             method: delete
             resourcePath: /disk/{Name}
             description: Delete a specified Disk.
+        delete-dnszone:
+            method: delete
+            resourcePath: /dnszone/{Name}
+            description: Delete a Public DNS Zone, including every record CB-Spider or the CSP has in it.
         delete-favorite-imagespec:
             method: delete
             resourcePath: /vm/imagespecfavorite
@@ -1675,7 +1707,6 @@ serviceActions:
             resourcePath: /s3/{BucketName}
             description: |-
                 Deletes an S3 bucket or specific bucket configuration based on query parameters.
-
                 **Operations:**
                 - No query params: Delete bucket (must be empty)
                 - ?cors: Delete CORS configuration
@@ -1686,7 +1717,6 @@ serviceActions:
             resourcePath: /s3/{BucketName}/{ObjectKey}
             description: |-
                 Deletes an object or aborts a multipart upload based on query parameters.
-
                 **Operations:**
                 - No query params: Delete object (current version)
                 - ?versionId={id}: Delete specific version
@@ -1719,6 +1749,10 @@ serviceActions:
             method: delete
             resourcePath: /vm/{Name}/publicip/{PublicIPName}
             description: "Detach a PublicIP previously attached via AttachVMPublicIP, WITHOUT deleting the PublicIP resource itself (it belongs to the user). Fails if the VM has no default PublicIP assigned. \U0001F577️"
+        disable-storage-driver:
+            method: delete
+            resourcePath: /cluster/{Name}/storagedriver/{Kind}
+            description: 'Disable a CSP-managed CSI storage driver of a Cluster through the CSP API. Only Kind "Block" is supported. <br> Only the driver components are removed; volumes, their data and cloud resources are kept. <br> WARNING: existing PVs of the driver can no longer be attached or mounted, so Pods using them fail when rescheduled. <br> BuiltIn drivers cannot be disabled.'
         disassociate-publicip:
             method: put
             resourcePath: /publicip/{Name}/disassociate
@@ -1728,33 +1762,22 @@ serviceActions:
             resourcePath: /s3/{BucketName}/{ObjectKey}
             description: |-
                 Downloads an object from S3 or lists parts of a multipart upload. **Response type varies by query parameter:**
-
                 | Query Parameter | Response | Description |
                 |---|---|---|
                 | *(none)* | `application/octet-stream` (binary) | Download object content |
                 | `?versionId={id}` | `application/octet-stream` (binary) | Download specific object version |
                 | `?uploadId={id}&list-type=parts` | `ListPartsResultJSON` | List parts of in-progress multipart upload |
-
                 **Note**: The example value below shows the `?uploadId&list-type=parts` (list parts JSON) response.
                 For binary downloads, the response body is the raw file content.
-
                 **List Parts Example (verify uploaded parts):**
                 - uploadId: Use UploadId from initiate response
                 - list-type: Must be "parts"
                 - Response shows all uploaded parts with PartNumber, ETag, Size
                 - Optional: part-number-marker (pagination), max-parts (limit)
-        fetch-resource-usage:
-            method: get
-            resourcePath: /sysstats/usage
-            description: |-
-                Retrieve resource usage information such as CPU, memory, disk I/O, and network I/O.
-                Use query parameter 'mode=text' to get the output in text format instead of JSON.
-        fetch-system-info:
-            method: get
-            resourcePath: /sysstats/system
-            description: |-
-                Retrieve system information such as hostname, platform, CPU, memory, and disk.
-                Use query parameter 'mode=text' to get the output in text format instead of JSON.
+        enable-storage-driver:
+            method: put
+            resourcePath: /cluster/{Name}/storagedriver
+            description: 'Enable a CSP-managed CSI storage driver of a Cluster through the CSP API. Only Kind "Block" is supported. <br> Enabling installs the driver components and wires the permissions the driver needs (e.g., AWS IAM Role and Pod Identity). <br> Idempotent: an already enabled or BuiltIn driver is returned as-is. <br> Some CSPs apply the change asynchronously and return Status "Updating"; check the result with the GET API.'
         get-cloudos-metainfo:
             method: get
             resourcePath: /cloudos/metainfo/{CloudOSName}
@@ -1791,6 +1814,10 @@ serviceActions:
             method: get
             resourcePath: /disk/{Name}
             description: Retrieve details of a specific Disk.
+        get-dnszone:
+            method: get
+            resourcePath: /dnszone/{Name}
+            description: Retrieve a specific Public DNS Zone, including the records CB-Spider manages in it.
         get-driver:
             method: get
             resourcePath: /driver/{DriverName}
@@ -1859,6 +1886,10 @@ serviceActions:
             method: get
             resourcePath: /getrdbmsowner
             description: Retrieve the Owner VPC of a given RDBMS CSP ID.
+        get-rdbms-secure-transport:
+            method: get
+            resourcePath: /rdbms/{Name}/secure-transport
+            description: 'Report whether an RDBMS instance enforces encrypted (TLS/SSL) client connections, whether TLS is actually available, and its CA certificate. <br> Determined uniformly across every CSP via standard SQL and protocol handshakes against the engine itself, not each CSP''s own (inconsistently available) management API: <br> MySQL/MariaDB: `SHOW VARIABLES LIKE ''require_secure_transport''`. <br> PostgreSQL: `pg_hba_file_rules`. <br> TLS availability and the server''s certificate are captured live from the connection/handshake itself — see the response fields below.'
         get-region:
             method: get
             resourcePath: /region/{RegionName}
@@ -1876,7 +1907,6 @@ serviceActions:
             resourcePath: /s3/{BucketName}
             description: |-
                 List objects in bucket or get bucket configuration. **Response type varies by query parameter:**
-
                 | Query Parameter | Response Schema | Description |
                 |---|---|---|
                 | *(none)* | `ListBucketResultJSON` | List objects in bucket (default) |
@@ -1885,7 +1915,6 @@ serviceActions:
                 | `?cors` | `CORSConfiguration` | CORS configuration rules |
                 | `?versions` | `ListVersionsResultJSON` | Object version history |
                 | `?uploads` | `ListMultipartUploadsResultJSON` | In-progress multipart uploads |
-
                 **Note**: The example value below shows the default (no query params) `ListBucketResultJSON` response.
         get-s3-bucket-head:
             method: head
@@ -1896,7 +1925,6 @@ serviceActions:
             resourcePath: /s3/{BucketName}/usage
             description: |-
                 Returns the total size (in bytes) of all objects stored in an S3 bucket.
-
                 **Response Fields:**
                 - CurrentSize: Size of current (latest) objects in bytes
                 - DeletedVersionsSize: Size of non-current versions in bytes
@@ -1906,7 +1934,6 @@ serviceActions:
             resourcePath: /s3/{BucketName}/{ObjectKey}
             description: |-
                 Returns metadata about an object without returning the object itself.
-
                 **Important**: This is a HEAD request that only returns headers (metadata), not the file content.
                 The response includes Content-Type, Content-Length, Last-Modified, ETag, and version information.
                 Do NOT use "Download file" button in Swagger UI - it will create an empty/invalid file.
@@ -1975,31 +2002,24 @@ serviceActions:
             resourcePath: /s3/{BucketName}/{ObjectKey}
             description: |-
                 Object-level POST operations. **Response type varies by query parameter:**
-
                 | Query Parameter | Response Schema | Description |
                 |---|---|---|
                 | `?uploads` | `InitiateMultipartUploadResultJSON` | Initiate multipart upload (returns UploadId) |
                 | `?uploadId={id}` | `CompleteMultipartUploadResultJSON` | Complete multipart upload |
-
                 **Note**: The example value below shows the `?uploads` (initiate) response.
-
                 **Multipart Upload Testing Guide (Swagger UI):**
-
                 **Step 1: Initiate Multipart Upload**
                 - Use POST /s3/{BucketName}/{ObjectKey}?uploads
                 - Set ConnectionName, BucketName, ObjectKey (e.g., "testfile.bin")
                 - Response will contain UploadId (save this!)
-
                 **Step 2: Upload Parts**
                 - Use PUT /s3/{BucketName}/{ObjectKey}?uploadId={saved_uploadId}&partNumber=1
                 - In request body, upload file part (binary data)
                 - Response header contains ETag (save this!)
                 - Repeat for part 2, 3, etc. with partNumber=2, 3...
-
                 **Step 3: List Parts (Optional)**
                 - Use GET /s3/{BucketName}/{ObjectKey}?uploadId={saved_uploadId}&list-type=parts
                 - Verify all uploaded parts
-
                 **Step 4: Complete Upload**
                 - Use POST /s3/{BucketName}/{ObjectKey}?uploadId={saved_uploadId}
                 - IMPORTANT: Enter uploadId in query parameter field (not in the parameter table below)
@@ -2057,6 +2077,14 @@ serviceActions:
             method: get
             resourcePath: /allmyimageinfo
             description: Retrieve a comprehensive list of all MyImage information associated with a specific connection, <br> including those mapped between CB-Spider and the CSP, <br> only registered in CB-Spider's metadata, <br> and only existing in the CSP.
+        list-all-nic:
+            method: get
+            resourcePath: /allnic
+            description: Retrieve a comprehensive list of all NICs associated with a specific connection, <br> including those mapped between CB-Spider and the CSP, <br> only registered in CB-Spider's metadata, <br> and only existing in the CSP.
+        list-all-nic-info:
+            method: get
+            resourcePath: /allnicinfo
+            description: Retrieve a comprehensive list of all NIC information associated with a specific connection, <br> including those mapped between CB-Spider and the CSP, <br> only registered in CB-Spider's metadata, <br> and only existing in the CSP.
         list-all-nlb:
             method: get
             resourcePath: /allnlb
@@ -2065,6 +2093,14 @@ serviceActions:
             method: get
             resourcePath: /allnlbinfo
             description: Retrieve a comprehensive list of all Network Load Balancers (NLBs) associated with a specific connection, <br> including those mapped between CB-Spider and the CSP, <br> only registered in CB-Spider's metadata, <br> and only existing in the CSP.
+        list-all-publicip:
+            method: get
+            resourcePath: /allpublicip
+            description: Retrieve a comprehensive list of all PublicIPs associated with a specific connection, <br> including those mapped between CB-Spider and the CSP, <br> only registered in CB-Spider's metadata, <br> and only existing in the CSP.
+        list-all-publicip-info:
+            method: get
+            resourcePath: /allpublicipinfo
+            description: Retrieve a comprehensive list of all PublicIP information associated with a specific connection, <br> including those mapped between CB-Spider and the CSP, <br> only registered in CB-Spider's metadata, <br> and only existing in the CSP.
         list-all-rdbms:
             method: get
             resourcePath: /allrdbms
@@ -2129,6 +2165,10 @@ serviceActions:
             method: get
             resourcePath: /disk
             description: Retrieve a list of Disks associated with a specific connection.
+        list-dnszone:
+            method: get
+            resourcePath: /dnszone
+            description: Retrieve a list of Public DNS Zones associated with a specific connection.
         list-driver:
             method: get
             resourcePath: /driver
@@ -2225,6 +2265,10 @@ serviceActions:
             method: get
             resourcePath: /securitygroup
             description: Retrieve a list of Security Groups associated with a specific connection.
+        list-storage-driver:
+            method: get
+            resourcePath: /cluster/{Name}/storagedriver
+            description: List the CSP-managed CSI storage driver (Block) of a Cluster, read through the CSP API.
         list-tag:
             method: get
             resourcePath: /tag
@@ -2285,11 +2329,9 @@ serviceActions:
             resourcePath: /s3/{BucketName}/{ObjectKey}
             description: |-
                 Uploads a file to S3 bucket or uploads a part for multipart upload based on query parameters.
-
                 **Operations:**
                 - No query params: Upload object (standard upload)
                 - ?uploadId={id}&partNumber={num}: Upload a part for multipart upload
-
                 **Part Upload Example (Step 2 of multipart upload):**
                 - uploadId: Use UploadId from initiate response (Step 1)
                 - partNumber: 1, 2, 3... (consecutive integers, minimum 1)
@@ -2301,11 +2343,9 @@ serviceActions:
             resourcePath: /s3/{BucketName}
             description: |-
                 Uploads a file using HTML form (multipart/form-data) or deletes multiple objects based on query parameters.
-
                 **Operations:**
                 - No query params: Upload object via form (requires 'key' and 'file' fields, Content-Type: multipart/form-data)
                 - ?delete: Delete multiple objects (requires JSON body, Content-Type: application/json)
-
                 **JSON Body Example for Delete Multiple Objects:**
                 ```json
                 {
@@ -2330,6 +2370,10 @@ serviceActions:
             method: post
             resourcePath: /regdisk
             description: Register a new Disk with the specified name, zone, and CSP ID.
+        register-dnszone:
+            method: post
+            resourcePath: /regdnszone
+            description: Register an existing Public DNS Zone with the specified name and CSP ID.
         register-driver:
             method: post
             resourcePath: /driver
@@ -2386,6 +2430,10 @@ serviceActions:
             method: delete
             resourcePath: /vpc/{VPCName}/cspsubnet/{Id}
             description: Remove an existing CSP Subnet from a VPC.
+        remove-dnsrecord:
+            method: delete
+            resourcePath: /dnszone/{DNSZoneName}/record/{RecordName}
+            description: Remove an existing record from a Public DNS Zone.
         remove-nic-privateip:
             method: delete
             resourcePath: /nic/{Name}/privateip/{IP}
@@ -2420,11 +2468,37 @@ serviceActions:
         set-nodegroup-autoscaling:
             method: put
             resourcePath: /cluster/{Name}/nodegroup/{NodeGroupName}/onautoscaling
-            description: Enable or disable auto scaling for a Node Group in a Cluster.
+            description: |-
+                Enable or disable auto scaling for a Node Group in a Cluster.
+                OnAutoScaling must be a valid boolean.
         start-vm:
             method: post
             resourcePath: /vm
             description: "Start a new Virtual Machine (VM) with specified configurations. \U0001F577️ [[User Guide](https://github.com/cloud-barista/cb-spider/wiki/features-and-usages#2-%EB%A9%80%ED%8B%B0%ED%81%B4%EB%9D%BC%EC%9A%B0%EB%93%9C-vm-%EC%9D%B8%ED%94%84%EB%9D%BC-%EC%9E%90%EC%9B%90-%EC%A0%9C%EC%96%B4multi-cloud-vm-infra-resource-control)], [[Snapshot-MyImage,Disk Guide](https://github.com/cloud-barista/cb-spider/wiki/VM-Snapshot,-MyImage-and-Disk-Overview)]"
+        stateless-add-subnet:
+            method: post
+            resourcePath: /stateless/vpc/{SystemId}/subnet
+            description: Add a Subnet to an existing VPC, identified by its CSP-native SystemId.
+        stateless-create-vpc:
+            method: post
+            resourcePath: /stateless/vpc
+            description: Create a VPC directly through the CSP driver using inline Provider/Credential/Region info. No ConnectionName is used and no IID mapping is stored; the returned IId.SystemId is the raw CSP-native resource ID.
+        stateless-delete-vpc:
+            method: delete
+            resourcePath: /stateless/vpc/{SystemId}
+            description: Delete a VPC by its CSP-native SystemId. No MetaDB cleanup is needed since nothing was stored.
+        stateless-get-vpc:
+            method: get
+            resourcePath: /stateless/vpc/{SystemId}
+            description: Get a single VPC by its CSP-native SystemId, read directly from the CSP (no MetaDB involved).
+        stateless-list-vpc:
+            method: get
+            resourcePath: /stateless/vpc
+            description: List every VPC visible to the given Provider/Credential/Region, read directly from the CSP (no MetaDB involved).
+        stateless-remove-subnet:
+            method: delete
+            resourcePath: /stateless/vpc/{SystemId}/subnet/{SubnetSystemId}
+            description: Remove a Subnet from a VPC, both identified by their CSP-native SystemId.
         terminate-csp-vm:
             method: delete
             resourcePath: /cspvm/{Id}
@@ -2449,6 +2523,10 @@ serviceActions:
             method: delete
             resourcePath: /regdisk/{Name}
             description: Unregister a Disk with the specified name.
+        unregister-dnszone:
+            method: delete
+            resourcePath: /regdnszone/{Name}
+            description: Unregister a DNS Zone with the specified name, without deleting it from the CSP.
         unregister-driver:
             method: delete
             resourcePath: /driver/{DriverName}
@@ -2509,15 +2587,19 @@ serviceActions:
             method: post
             resourcePath: /driver/upload
             description: Upload a Cloud Driver library file.
+        validate-credential:
+            method: post
+            resourcePath: /credential/validate
+            description: Check whether a Credential can connect to the cloud before registering it. The Credential is not stored.
         version-info:
             method: get
             resourcePath: /version
             description: Retrieves the version information of CB-Spider.
     mc-infra-manager:
         _meta:
-            version: 0.13.2
+            version: 0.14.1
             repository: https://github.com/cloud-barista/cb-tumblebug
-            generatedAt: "2026-09-03T04:08:54Z"
+            generatedAt: "2026-12-17T06:36:43Z"
         AddNLBNodes:
             method: post
             resourcePath: /ns/{nsId}/infra/{infraId}/nlb/{nlbId}/node
@@ -2528,24 +2610,20 @@ serviceActions:
             description: |-
                 Evaluate the likelihood of provisioning failure based on historical data for a specific node specification and image combination.
                 This endpoint provides intelligent risk assessment to help prevent deployment failures:
-
                 **Risk Analysis Factors:**
                 - Historical failure rate for the node specification
                 - Image-specific compatibility with the spec
                 - Recent failure patterns and trends
                 - Cross-reference of spec+image combination success rates
-
                 **Risk Levels:**
                 - `high`: Very likely to fail (>80% failure rate or image-specific failures)
                 - `medium`: Moderate risk (50-80% failure rate or mixed results)
                 - `low`: Low risk (<50% failure rate or no previous failures)
                 - `unknown`: Insufficient data for analysis
-
                 **Recommended Actions by Risk Level:**
                 - **High Risk**: Consider alternative specs or images, verify CSP quotas and permissions
                 - **Medium Risk**: Proceed with caution, have backup plans ready
                 - **Low Risk**: Safe to proceed with normal deployment
-
                 **Integration Points:**
                 - Automatically called during Infra review process
                 - Can be used in CI/CD pipelines for deployment validation
@@ -2556,22 +2634,18 @@ serviceActions:
             description: |-
                 Provides comprehensive risk analysis with separate assessments for node specification and image risks, plus actionable recommendations.
                 This endpoint offers enhanced risk analysis by separating spec-level and image-level risk factors:
-
                 **Risk Analysis Breakdown:**
                 - **Spec Risk**: Analyzes whether the node specification itself has compatibility or resource issues
                 - **Image Risk**: Evaluates the track record of the specific image with this spec
                 - **Overall Risk**: Combines both factors to determine the primary risk source
                 - **Recommendations**: Provides actionable guidance based on risk analysis
-
                 **Spec Risk Factors:**
                 - Number of different images that failed with this spec (indicates spec-level issues)
                 - Overall failure rate across all images
                 - Success/failure ratio with various images
-
                 **Image Risk Factors:**
                 - Previous success/failure history of this specific image with this spec
                 - Whether this is a new, untested combination
-
                 **Recommendation Types:**
                 - Change node specification (when spec is the primary risk factor)
                 - Try different image (when image is the primary risk factor)
@@ -2690,12 +2764,10 @@ serviceActions:
             description: |-
                 Delete specific FirewallRules: Remove specified rules from the Security Group while keeping other existing rules.
                 This API will remove only the specified rules from the Security Group, leaving all other rules intact.
-
                 Usage:
                 Use this API to remove specific firewall rules from a Security Group. Only the rules matching the provided criteria will be deleted.
                 - Rules that exactly match the provided Direction, Protocol, Port, and CIDR will be removed.
                 - All other existing rules will remain unchanged.
-
                 Notes:
                 - "Ports" field supports single port ("22"), port range ("80-100"), and multiple ports/ranges ("22,80-100,443").
                 - "Protocol" can be TCP, UDP, ICMP, ALL, etc. (as supported by the cloud provider).
@@ -2744,7 +2816,6 @@ serviceActions:
                 Delete Subnet
                 ---
                 **action options:**
-
                 **force** – Force-delete the Subnet on CSP (passes `?force=true` to Spider).
                 Use this when normal deletion fails due to CSP-side constraints (e.g., resource in use).
                 (e.g., `DELETE /ns/{nsId}/resources/vNet/{vNetId}/subnet/{subnetId}?action=force`)
@@ -2755,9 +2826,7 @@ serviceActions:
                 Delete VNet
                 ---
                 **action options:**
-
                 **withsubnets** – Delete the VNet together with all its subnets in a single call.
-
                 **force** – Force-delete the VNet and its subnets on CSP (passes `?force=true` to Spider).
                 Use this when normal deletion fails due to CSP-side constraints (e.g., resource in use).
                 (e.g., `DELETE /ns/{nsId}/resources/vNet/{vNetId}?action=force`)
@@ -2765,6 +2834,10 @@ serviceActions:
             method: delete
             resourcePath: /ns/{nsId}/template/infra
             description: Delete all Infra Dynamic Templates in a namespace.
+        DeleteAllInitScriptTemplate:
+            method: delete
+            resourcePath: /ns/{nsId}/template/initScript
+            description: Delete all init script Templates
         DeleteAllK8sCluster:
             method: delete
             resourcePath: /ns/{nsId}/k8sCluster
@@ -2807,6 +2880,10 @@ serviceActions:
             method: delete
             resourcePath: /ns/{nsId}/template/infra/{templateId}
             description: Delete a specific Infra Dynamic Template.
+        DeleteInitScriptTemplate:
+            method: delete
+            resourcePath: /ns/{nsId}/template/initScript/{templateId}
+            description: Delete an init script Template
         DeleteK8sCluster:
             method: delete
             resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}
@@ -2815,6 +2892,20 @@ serviceActions:
             method: delete
             resourcePath: /ns/{nsId}/template/k8sCluster/{templateId}
             description: Delete a specific K8s Cluster Dynamic Template.
+        DeleteK8sClusterStorageDriver:
+            method: delete
+            resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/storageDriver/{kind}
+            description: |-
+                Disable the CSP-managed CSI storage driver of a K8sCluster. Only kind Block is supported (400 otherwise).
+                WARNING: existing PersistentVolumes of this driver can no longer be attached or mounted (volumes and data are kept).
+                Requires option=force (400 otherwise). BuiltIn drivers cannot be disabled (400).
+        DeleteK8sLeftoverVolume:
+            method: delete
+            resourcePath: /ns/{nsId}/k8sLeftoverVolume/{cspDiskId}
+            description: |-
+                Delete a CSP disk created by a Kubernetes CSI driver that was left after its cluster was deleted.
+                WARNING: the disk and all its data are deleted permanently. Requires option=force (400 otherwise).
+                409 when the disk no longer looks CSI-created, is attached, its owner cluster is known to CB-Tumblebug, or it is a registered dataDisk.
         DeleteK8sNodeGroup:
             method: delete
             resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/k8sNodeGroup/{k8sNodeGroupName}
@@ -2831,6 +2922,14 @@ serviceActions:
             method: delete
             resourcePath: /ns/{nsId}/infra/{infraId}/node/{nodeId}/sshHostKey
             description: Reset the stored SSH host key for a specific node. This should be used when the node's host key has legitimately changed (e.g., after node recreation) and you trust the new key. The next SSH connection will store the new host key (TOFU).
+        DeleteNotifier:
+            method: delete
+            resourcePath: /notifier
+            description: Stops subscribing and removes the registration. With deleteInfra=true, the Infra created by POST /notifier/ntfy is terminated and deleted as well.
+        DeleteNotifierReader:
+            method: delete
+            resourcePath: /notifier/reader/{name}
+            description: Delete a read-only account from the managed ntfy server
         DeleteObject:
             method: delete
             resourcePath: /object
@@ -2843,25 +2942,32 @@ serviceActions:
             method: delete
             resourcePath: /objects
             description: Delete child objects along with the given object
+        DeleteObservability:
+            method: delete
+            resourcePath: /observability
+            description: |-
+                Removes the registration; Nodes created afterwards get no TB_OTEL_* variables. With
+                deleteInfra=true a stack provisioned by CB-Tumblebug is terminated together with its resources.
+        DeleteObservabilityReader:
+            method: delete
+            resourcePath: /observability/reader/{name}
+            description: Delete a Grafana viewer account
         DeleteProvisioningLog:
             method: delete
             resourcePath: /provisioning/log/{specId}
             description: |-
                 Remove all provisioning history data for a specific node specification.
                 This operation permanently deletes historical failure and success records:
-
                 **Warning**: This action is irreversible and will remove:
                 - All failure and success statistics
                 - Historical error messages and troubleshooting data
                 - Risk analysis baseline for future deployments
                 - Failure pattern analysis data
-
                 **When to Use:**
                 - **Data Cleanup**: Remove outdated or irrelevant provisioning history
                 - **Fresh Start**: Clear history after infrastructure changes that resolve previous issues
                 - **Privacy Compliance**: Remove logs containing sensitive error information
                 - **Storage Management**: Clean up logs to manage kvstore space
-
                 **Impact on System:**
                 - Future risk analysis for this spec will have no historical baseline
                 - Infra review process will not show historical warnings for this spec
@@ -2875,9 +2981,9 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/rdbms/{rdbmsId}/database/{dbName}
             description: |-
                 Deletes a logical database inside an RDBMS instance via CB-Spider.
-                X-Admin-User-Password is required — Tumblebug does not persist the RDBMS
-                instance's admin login password (see docs/feature_guide/rdbms-management.md's
-                Features section), so the caller must resupply it on every call.
+                X-Admin-User-Name and X-Admin-User-Password headers are required.
+                Private RDBMS (publicAccess=false): returns 422 immediately for SQL-only CSPs (AWS, IBM) that have no native logical database API.
+                See https://github.com/cloud-barista/cb-tumblebug/blob/main/docs/feature_guide/rdbms-management.md#direct-sql-and-tls-alternatives-for-private-rdbms for direct SQL alternatives.
         DeleteRequest:
             method: delete
             resourcePath: /request/{reqId}
@@ -2887,12 +2993,10 @@ serviceActions:
             resourcePath: /registerCspResources/schedule/{jobId}
             description: |-
                 Stop and permanently delete a scheduled CSP resource registration job
-
                 **Warning:** This operation is irreversible!
                 - Job will be stopped immediately
                 - All job data and execution history will be deleted
                 - Cannot be recovered after deletion
-
                 **Alternatives:**
                 - To temporarily stop: Use `/pause` endpoint instead
                 - To keep history: Set `enabled: false` via PUT endpoint
@@ -2901,23 +3005,19 @@ serviceActions:
             resourcePath: /registerCspResources/schedule
             description: |-
                 ⚠️ **DANGER: This operation deletes ALL scheduled jobs in the system!**
-
                 **⚠️ CRITICAL WARNINGS:**
                 - This will PERMANENTLY DELETE **ALL** scheduled jobs across all namespaces
                 - All job execution history will be lost
                 - This operation is IRREVERSIBLE and cannot be undone
                 - Use with EXTREME CAUTION in production environments
-
                 **Use Cases:**
                 - Cleaning up test/development environments
                 - Emergency shutdown of all scheduled operations
                 - System maintenance or reset
-
                 **Safer Alternatives:**
                 - Delete individual jobs: Use `DELETE /registerCspResources/schedule/{jobId}`
                 - Temporarily stop all jobs: Pause each job individually via `/pause` endpoint
                 - Disable without deleting: Update each job with `enabled: false`
-
                 **Response Information:**
                 - Returns the count of deleted jobs
                 - Returns 200 even if no jobs were found (count will be 0)
@@ -2930,11 +3030,8 @@ serviceActions:
             resourcePath: /ns/{nsId}/infra/{infraId}/vpn/{vpnId}
             description: |-
                 Delete a site-to-site VPN
-
                 - Note: A one-time retry is performed to handle transient failures caused by CSP-internal timing issues between dependent resources.
-
                 **Query option:**
-
                 | option | Description |
                 |--------|-------------|
                 | (none) | Standard delete via Terrarium. |
@@ -2948,7 +3045,6 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/objectStorage/{osId}/versions/{objectKey}
             description: |
                 Delete a specific version of an object in an object storage (bucket)
-
                 **Note: **
                 - If no version is specified, we will define how it behaves and update it when necessary.
         DeregisterCustomImage:
@@ -2976,31 +3072,26 @@ serviceActions:
             resourcePath: /fetchImages
             description: |-
                 Fetch images waiting for completion.
-
                 **Provider Selection Options:**
                 - `targetProviders`: Specify exact providers to fetch (e.g., ["aws", "gcp"]). When set, only these providers are processed and `excludedProviders` is ignored.
                 - `excludedProviders`: Specify providers to skip (e.g., ["azure"]). Only used when `targetProviders` is not set.
                 - `regionAgnosticProviders`: Providers where images are shared across regions (e.g., ["gcp"]). Only one region will be fetched per provider.
-
                 **Note:** `regionAgnosticProviders` should only contain providers that are also in `targetProviders` (or not excluded).
         FetchImagesAsync:
             method: post
             resourcePath: /fetchImagesAsync
             description: |-
                 Fetch images in the background without waiting for completion.
-
                 **Provider Selection Options:**
                 - `targetProviders`: Specify exact providers to fetch (e.g., ["aws", "gcp"]). When set, only these providers are processed and `excludedProviders` is ignored.
                 - `excludedProviders`: Specify providers to skip (e.g., ["azure"]). Only used when `targetProviders` is not set.
                 - `regionAgnosticProviders`: Providers where images are shared across regions (e.g., ["gcp"]). Only one region will be fetched per provider.
-
                 **Note:** `regionAgnosticProviders` should only contain providers that are also in `targetProviders` (or not excluded).
         FetchPrice:
             method: post
             resourcePath: /fetchPrice
             description: |-
                 Fetch price from CSP connections and update the price information for associated specs in the system.
-
                 **Provider Selection Options (optional body):**
                 - `targetProviders`: Specify exact providers to fetch (e.g., ["aws", "gcp"]). When set, only these providers are processed and `excludedProviders` is ignored.
                 - `excludedProviders`: Specify providers to skip (e.g., ["azure"]). Only used when `targetProviders` is not set.
@@ -3010,12 +3101,10 @@ serviceActions:
             resourcePath: /fetchSpecs
             description: |-
                 Fetch specs from CSPs and register them in the system.
-
                 **Provider Selection Options:**
                 - `targetProviders`: Specify exact providers to fetch (e.g., ["aws", "gcp"]). When set, only these providers are processed and `excludedProviders` is ignored.
                 - `excludedProviders`: Specify providers to skip (e.g., ["azure"]). Only used when `targetProviders` is not set.
                 - `regionAgnosticProviders`: Providers where specs are shared across regions (e.g., ["gcp"]). Only one region will be fetched per provider.
-
                 **Note:** `regionAgnosticProviders` should only contain providers that are also in `targetProviders` (or not excluded).
         FilterSpecsByRange:
             method: post
@@ -3030,17 +3119,14 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/objectStorage/{osId}/object/{objectKey}/presignedUrl
             description: |-
                 Generate a presigned URL for uploading  or downloading an object to an object storage (bucket)
-
                 **Important Notes:**
                 - The generated presigned URL can be used to upload the object directly without further authentication
                 - The expiration time is specified in seconds (default: 3600 seconds)
-
                 **Example Usage: Upload**
                 ```bash
                 # Using the presigned URL to upload a file
                 curl -i -H "Content-Type: text/plain" -X PUT "<PRESIGNED_URL>" --data-binary "@local-file.txt"
                 ```
-
                 **Example Usage: download**
                 ```bash
                 # Using the presigned URL to download a file
@@ -3080,6 +3166,10 @@ serviceActions:
             method: get
             resourcePath: /ns/{nsId}/policy/infra
             description: List all Infra policies
+        GetAllInitScriptTemplate:
+            method: get
+            resourcePath: /ns/{nsId}/template/initScript
+            description: List init script Templates in a namespace. Shared templates live in the `system` namespace.
         GetAllK8sCluster:
             method: get
             resourcePath: /ns/{nsId}/k8sCluster
@@ -3090,6 +3180,17 @@ serviceActions:
             description: |-
                 List all K8s Cluster Dynamic Templates in a namespace.
                 Optionally filter by keyword matching against template name or description (case-insensitive).
+        GetAllK8sClusterStorageDriver:
+            method: get
+            resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/storageDriver
+            description: List the CSP-managed CSI storage drivers (Block) of a K8sCluster
+        GetAllK8sLeftoverVolume:
+            method: get
+            resourcePath: /ns/{nsId}/k8sLeftoverVolume
+            description: |-
+                List CSP disks of a connection that look created by a Kubernetes CSI driver (PV-backed disks), e.g. left after cluster deletion with reclaimPolicy Retain.
+                A disk matches by its name (pvc-<uuid>) or CSI tags (see matchedBy). Attached disks and disks of K8sClusters known to CB-Tumblebug are excluded by default.
+                Disks without an owner hint (GCP, Azure) may still belong to a cluster outside CB-Tumblebug: check before deleting.
         GetAllNLB:
             method: get
             resourcePath: /ns/{nsId}/infra/{infraId}/nlb
@@ -3208,19 +3309,16 @@ serviceActions:
             resourcePath: /ns/{nsId}/control/infra/{infraId}
             description: |-
                 Control the lifecycle of an Infra. Actions fall into three groups:
-
                 **Lifecycle (normal operation):**
                 - `suspend` / `resume` / `reboot`: power-cycle every Node.
                 - `terminate`: terminate every Node (Infra metadata is kept; call DELETE to remove).
                 - `refine`: delete Nodes whose status is `Failed` or `Undefined` from Infra metadata
                 (no CSP-side termination is issued for those Nodes).
-
                 **Hold gate (only valid right after `POST /infra` with option=hold):**
                 - `continue`: signal the holding goroutine to proceed with provisioning.
                 - `withdraw`: signal the holding goroutine to cancel provisioning.
                 - These actions only work while a holding goroutine is alive in memory.
                 After a server restart they will fail; use `reconcile`/`abort` instead.
-
                 **Crash recovery (Infra stuck after server restart or partial failure):**
                 - `reconcile`: forward-recover. For each transient Node, query Spider for the real
                 CSP status and absorb CSP-side orphan VMs (created before the crash but not
@@ -3260,7 +3358,6 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/objectStorage/{osId}/object/{objectKey}
             description: |-
                 Get object info from an object storage (bucket)
-
                 **Important Notes:**
                 - This API retrieves the metadata of an object without downloading the actual content
                 - Returns metadata in response headers (Content-Length, Content-Type, ETag, Last-Modified)
@@ -3337,6 +3434,14 @@ serviceActions:
             method: get
             resourcePath: /ns/{nsId}/infra/{infraId}/handlingCount
             description: Get the number of commands currently in 'Handling' status for all nodes in an Infra. Returns per-node counts and total count.
+        GetInfraInitScript:
+            method: get
+            resourcePath: /ns/{nsId}/infra/{infraId}/initScript
+            description: |-
+                Counts and per-Node results of the first-boot init script, as reported by the Nodes through the
+                notifier. A Node is `pending` until its first report, `initializing` while steps run (the current step is in
+                `step`), then `ok` or `fail`; `notApplicable` when its NodeGroup has no init script or reporting is off.
+                Results are read from a per-Node record, so the call stays cheap for large Infras.
         GetInfraNode:
             method: get
             resourcePath: /ns/{nsId}/infra/{infraId}/node/{nodeId}
@@ -3352,14 +3457,24 @@ serviceActions:
                 Reconstruct an Infra dynamic creation request body from an existing Infra's information.
                 Returns a dynamic request format where networking resources (vNet, subnet, SG, sshKey)
                 are auto-created, making it easy to clone or recreate a similar Infra configuration.
-
                 **Template Option:**
                 When the `template` query parameter is provided, the extracted configuration is
                 saved as a reusable Infra Dynamic Template with the given name.
+        GetInitScriptTemplate:
+            method: get
+            resourcePath: /ns/{nsId}/template/initScript/{templateId}
+            description: Get an init script Template from the given namespace (no fallback to `system`).
         GetK8sCluster:
             method: get
             resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}
             description: Get K8sCluster
+        GetK8sClusterAutoscaler:
+            method: get
+            resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/autoscaler
+            description: |-
+                Get what scales the nodes of a K8sCluster (mechanism: BuiltIn, Addon or None), where its settings apply (scope: Cluster or NodeGroup),
+                its scale-down settings, and per setting what the CSP allows (support: ReadWrite, ReadOnly, WriteOnly or NotSupported).
+                422 when the CSP driver of CB-Spider does not offer this function.
         GetK8sClusterDynamicTemplate:
             method: get
             resourcePath: /ns/{nsId}/template/k8sCluster/{templateId}
@@ -3374,12 +3489,45 @@ serviceActions:
             description: |-
                 Get a CSP native kubeconfig for the specified K8sCluster.
                 Returns a kubeconfig using CSP native auth plugins (e.g., aws-iam-authenticator for EKS, gke-gcloud-auth-plugin for GKE).
+        GetK8sClusterStorage:
+            method: get
+            resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/storage
+            description: |-
+                Get the readiness (Ready / NotReady / Preparing) of the abstract storage types of a K8sCluster.
+                When no preparation is running, the driver status is refreshed from the CSP.
+        GetK8sClusterStorageClassManifest:
+            method: get
+            resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/storageClassManifest
+            description: |-
+                Generate the abstract StorageClasses (cb-<storageType>, e.g. cb-ssd-general) of a K8sCluster; apply them to the cluster.
+                Default response is a multi-document YAML; send "Accept: application/json" for a JSON Kubernetes List.
+                412 when a storage type is not Ready (prepare it with PUT .../storage first); 422 when the catalog entry is not verified.
         GetK8sClusterToken:
             method: get
             resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/token
             description: |-
                 Get an access token for the specified K8sCluster.
                 Only applicable to CSPs that use exec-based authentication (e.g., GCP GKE, AWS EKS).
+                The response follows the Kubernetes ExecCredential format. Its
+                expirationTimestamp tells the client when the token stops being accepted,
+                so it can refresh before the token expires instead of after a 401.
+                The field is omitted when the CSP provides no expiry information.
+        GetK8sMultiClusterStorage:
+            method: get
+            resourcePath: /ns/{nsId}/k8sStorage
+            description: Aggregate GET .../k8sCluster/{k8sClusterId}/storage over the K8sClusters of the namespace (done when summary.preparing is 0).
+        GetK8sMultiClusterStorageClassManifest:
+            method: get
+            resourcePath: /ns/{nsId}/k8sStorageClassManifest
+            description: |-
+                Generate the cb-<storageType> StorageClass YAML for each listed K8sCluster (default: all in the namespace).
+                Clusters whose storage types are not Ready or not verified are returned with status NotReady and a reason.
+        GetK8sStorageInfo:
+            method: get
+            resourcePath: /k8sStorageInfo
+            description: |-
+                Get the kubernetes storage catalog: per-CSP StorageClass details and abstract storage types (e.g., ssd-general).
+                Generated StorageClass manifests use only entries with verified=true.
         GetLabels:
             method: get
             resourcePath: /label/{labelType}/{uid}
@@ -3392,10 +3540,10 @@ serviceActions:
             method: get
             resourcePath: /livez
             description: Check Tumblebug server process is alive (liveness probe). Always returns 200 while the process is running.
-        GetMonitorData:
+        GetLoadAssetsStatus:
             method: get
-            resourcePath: /ns/{nsId}/monitoring/infra/{infraId}/metric/{metric}
-            description: Get monitoring data of specified Infra for specified monitoring metric (cpu, memory, disk, network)
+            resourcePath: /loadAssetsStatus
+            description: Returns the current phase, processed/total regions, and registered specs/images counts while LoadAssets or FetchPrice is running.
         GetNLB:
             method: get
             resourcePath: /ns/{nsId}/infra/{infraId}/nlb/{nlbId}
@@ -3428,6 +3576,18 @@ serviceActions:
             method: get
             resourcePath: /ns/{nsId}/infra/{infraId}/node/{nodeId}/sshHostKey
             description: Get the stored SSH host key information for a specific node. This is used for TOFU (Trust On First Use) verification.
+        GetNotifier:
+            method: get
+            resourcePath: /notifier
+            description: Returns the notification channel (ntfy) CB-Tumblebug subscribes to. Tokens are masked unless showSecrets=true, which returns the full read/write tokens so others can subscribe (read token) or publish (write token).
+        GetNotifierMessages:
+            method: get
+            resourcePath: /notifier/messages
+            description: List recently received notifier messages
+        GetNotifierReaders:
+            method: get
+            resourcePath: /notifier/reader
+            description: List read-only accounts on the managed ntfy server
         GetNs:
             method: get
             resourcePath: /ns/{nsId}
@@ -3463,6 +3623,17 @@ serviceActions:
             method: get
             resourcePath: /objects
             description: List all objects for a given key
+        GetObservability:
+            method: get
+            resourcePath: /observability
+            description: |-
+                The OpenTelemetry endpoint (and Grafana) that Nodes send metrics and logs to. Secrets are masked
+                unless showSecrets=true. CB-Tumblebug exports it to init scripts as TB_OTEL_ENDPOINT/TB_OTEL_TOKEN/TB_OTEL_CA_B64;
+                the `initscript-otel-agent` template installs the agent on a Node.
+        GetObservabilityReaders:
+            method: get
+            resourcePath: /observability/reader
+            description: List Grafana viewer accounts created through this API
         GetOpenBaoStatus:
             method: get
             resourcePath: /credential/openbaoStatus
@@ -3477,20 +3648,17 @@ serviceActions:
             description: |-
                 Retrieve detailed provisioning history for a specific node specification including success/failure patterns and risk analysis.
                 This endpoint provides comprehensive insights into provisioning reliability:
-
                 **Historical Data Includes:**
                 - Success and failure counts with timestamps
                 - CSP-specific error messages and failure patterns
                 - Image compatibility tracking across different attempts
                 - Failure rate analysis and risk assessment
                 - Regional and provider-specific reliability metrics
-
                 **Use Cases:**
                 - **Pre-deployment Risk Assessment**: Check if a spec has historical failures before creating Infra
                 - **Troubleshooting**: Analyze failure patterns to identify root causes
                 - **Capacity Planning**: Understand reliability patterns for different specs and regions
                 - **Cost Optimization**: Avoid specs with high failure rates that waste resources
-
                 **Response Details:**
                 - `failureCount`: Total number of provisioning failures
                 - `successCount`: Number of successes (only tracked after failures occur)
@@ -3522,10 +3690,16 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/rdbms/{rdbmsId}/database
             description: |-
                 Lists logical databases inside an RDBMS instance via CB-Spider.
-                X-Admin-User-Password is optional here — CB-Spider's own database-test
-                results show list succeeding without one for at least some drivers; supply it
-                if the connection's driver requires direct SQL access (see
-                docs/feature_guide/rdbms-management.md's Features section).
+                X-Admin-User-Name and X-Admin-User-Password headers are required.
+                Private RDBMS (publicAccess=false): returns 422 immediately for SQL-only CSPs (AWS, IBM) that have no native logical database API.
+                See https://github.com/cloud-barista/cb-tumblebug/blob/main/docs/feature_guide/rdbms-management.md#direct-sql-and-tls-alternatives-for-private-rdbms for direct SQL alternatives.
+        GetRDBMSSecureTransport:
+            method: get
+            resourcePath: /ns/{nsId}/resources/rdbms/{rdbmsId}/secure-transport
+            description: |-
+                Retrieves live TLS enforcement status, active cipher, and server CA certificate via CB-Spider.
+                Private RDBMS (publicAccess=false): returns 422 immediately because TLS/SQL probing requires direct network reachability to the DB port.
+                See https://github.com/cloud-barista/cb-tumblebug/blob/main/docs/feature_guide/rdbms-management.md#direct-sql-and-tls-alternatives-for-private-rdbms for direct TLS/SQL alternatives.
         GetRDBMSSupport:
             method: get
             resourcePath: /rdbms/support
@@ -3577,7 +3751,6 @@ serviceActions:
             resourcePath: /registerCspResources/schedule/{jobId}
             description: |-
                 Get the current status of a specific scheduled CSP resource registration job
-
                 **Response Fields Explanation:**
                 - `status`: Current job state (Scheduled/Executing/Stopped)
                 - `enabled`: Whether job is active (can be paused with false)
@@ -3590,7 +3763,6 @@ serviceActions:
                 - `nextExecutionAt`: Scheduled time for next execution
                 - `lastError`: Error message from most recent failure (empty if success)
                 - `lastResult`: Result message from most recent execution
-
                 **Monitoring Recommendations:**
                 - Check `consecutiveFailures` - alert if >= 3
                 - Monitor `autoDisabled` - requires manual intervention if true
@@ -3673,11 +3845,9 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/objectStorage
             description: |-
                 Get the list of object storages (buckets)
-
                 **Filtering with filterKey and filterVal:**
                 Both parameters perform a case-insensitive substring match against the stored JSON of each resource.
                 A resource is included in the result only when its JSON contains **both** the filterKey string and the filterVal string.
-
                 Common filterKey examples:
                 - `connectionName` — filter by cloud connection (e.g. filterVal: `aws-ap-northeast-2`)
                 - `status`         — filter by resource status  (e.g. filterVal: `Available`)
@@ -3690,7 +3860,6 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/rdbms
             description: |-
                 Get the list of RDBMS instances registered in the namespace
-
                 **Filtering with filterKey and filterVal:**
                 Both parameters perform a case-insensitive substring match against the stored JSON of each resource.
                 A resource is included in the result only when its JSON contains **both** the filterKey string and the filterVal string.
@@ -3699,7 +3868,6 @@ serviceActions:
             resourcePath: /loadAssets
             description: |-
                 Load Common Resources from internal asset files (Spec, Image). By default, Azure images are excluded for faster initialization. Use includeAzure=true to fetch Azure images (may take 40+ minutes).
-
                 Use providers to fetch only the named providers (comma-separated, as listed by GET /provider). This targets a single registered CSP rather than every provider, which turns a 10-40 minute run into minutes - useful right after registering one new CSP. When providers is set, includeAzure is ignored.
         LookupImage:
             method: post
@@ -3730,7 +3898,7 @@ serviceActions:
         PostBuildAgnosticImage:
             method: post
             resourcePath: /ns/{nsId}/buildAgnosticImage
-            description: Creates an Infra infrastructure, executes post-deployment commands, creates snapshots from each nodegroup, and optionally cleans up the Infra. This is a complete workflow for building CSP-agnostic custom images.
+            description: Creates an Infra infrastructure, runs the post-deployment script, creates snapshots from each nodegroup, and optionally cleans up the Infra. This is a complete workflow for building CSP-agnostic custom images.
         PostCmdInfra:
             method: post
             resourcePath: /ns/{nsId}/cmd/infra/{infraId}
@@ -3777,13 +3945,11 @@ serviceActions:
                 Add new FirewallRules: Add the provided firewall rules to the existing rules in the Security Group.
                 This API will only add new rules without deleting or modifying existing ones.
                 If a rule with identical properties already exists, it will be skipped to avoid duplicates.
-
                 Usage:
                 Use this API to add new firewall rules to a Security Group while preserving existing rules.
                 - Only new rules that don't already exist will be added.
                 - Existing rules remain unchanged.
                 - If an identical rule already exists, it will be skipped.
-
                 Notes:
                 - "Ports" field supports single port ("22"), port range ("80-100"), and multiple ports/ranges ("22,80-100,443").
                 - The valid port number range is 0 to 65535 (inclusive).
@@ -3804,25 +3970,20 @@ serviceActions:
                 2. **Resource Management**: Automatically handles VPC/VNet, security groups, SSH keys, and network configuration
                 3. **Status Tracking**: Monitors node creation progress and handles failures based on policy settings
                 4. **Post-Deployment**: Optionally installs monitoring agents and executes custom commands
-
                 **Key Features:**
                 - Multi-cloud node deployment with heterogeneous configurations
                 - Automatic resource dependency management (VPC → Security Group → node)
                 - Built-in failure handling with configurable policies (continue/rollback/refine)
-                - Optional CB-Dragonfly monitoring agent installation
-                - Post-deployment command execution support
+                - Post-deployment script (postScript) support
                 - Real-time status updates and progress tracking
-
                 **node Lifecycle:**
                 1. Creating → Running (successful deployment)
                 2. Creating → Failed (deployment error, handled by failure policy)
                 3. Running → Terminated (manual or policy-driven cleanup)
-
                 **Failure Policies:**
                 - `continue`: Keep successful nodes, mark failed ones for later refinement
                 - `rollback`: Delete entire Infra if any node fails (all-or-nothing)
                 - `refine`: Automatically clean up failed nodes, keep successful ones
-
                 **Resource Requirements:**
                 - Valid node specifications (must exist in system namespace)
                 - Valid images (must be available in target CSP regions)
@@ -3838,7 +3999,6 @@ serviceActions:
                 - `trackedGone`: TB node has a CSP id but the CSP has no such VM
                 - `untrackedAlive`: a CSP VM of this Infra (by name/uid or sys.infraId tag) that TB never recorded
                 - `residuals`: NIC / public IP / disk / ENI left behind (attributed = named after a node of this Infra)
-
                 `remediate=true` terminates ghost/untracked VMs directly at the CSP. `cleanResiduals=attributed|all` deletes residuals.
         PostInfraAutopilot:
             method: post
@@ -3848,14 +4008,12 @@ serviceActions:
                 candidate specs and images for each NodeSpec, reviews each pair for compatibility
                 and availability, then provisions node groups until the DesiredCount is satisfied
                 or all candidates are exhausted.
-
                 **Key Features:**
                 - Automatic spec and image resolution per NodeSpec
                 - Pre-flight ReviewSpecImagePair validation before each provisioning attempt
                 - Respects MaxPerLocation and PlacementPolicy for geographic distribution
                 - Configurable retry limits via AutopilotPolicy.MaxAttemptsPerSpec
                 - Returns detailed attempt history with success/failure reasons
-
                 **Provisioning Strategy:**
                 1. For each NodeSpec, call RecommendSpec with the provided SpecFilter
                 2. For each candidate spec, search for a matching image using ImageRequirement
@@ -3872,7 +4030,6 @@ serviceActions:
                 finds matching images, and runs ReviewSpecImagePair on each candidate.
                 The result contains per-NodeSpec candidate reviews, validity flags, risk levels, cost estimates,
                 suggested zones/disks, and an overall feasibility summary.
-
                 **Use Cases:**
                 - Validate autopilot requests before committing to provisioning
                 - Estimate cost ranges for planned infra
@@ -3884,37 +4041,31 @@ serviceActions:
             description: |-
                 Create multi-cloud infrastructure dynamically using common specifications and images with automatic resource discovery and optimization.
                 This is the **recommended approach** for Infra creation, providing simplified configuration with powerful automation:
-
                 **Dynamic Resource Creation:**
                 1. **Automatic Resource Discovery**: Validates and selects optimal node specifications and images from common namespace
                 2. **Intelligent Network Setup**: Creates VNets, subnets, security groups, and SSH keys automatically per provider
                 3. **Cross-Cloud Orchestration**: Coordinates node provisioning across multiple cloud providers simultaneously
                 4. **Dependency Management**: Handles resource creation order and inter-dependencies automatically
                 5. **Failure Recovery**: Implements configurable failure policies for robust deployment
-
                 **Key Advantages Over Static Infra:**
                 - **Simplified Configuration**: Use common spec/image IDs instead of provider-specific resources
                 - **Automatic Resource Management**: No need to pre-create VNets, security groups, or SSH keys
                 - **Multi-Cloud Optimization**: Intelligent placement and configuration across providers
                 - **Built-in Best Practices**: Security groups, network isolation, and access controls applied automatically
                 - **Scalable Architecture**: Supports large-scale deployments with optimized resource utilization
-
                 **Configuration Process:**
                 1. **Resource Discovery**: Use `/recommendSpec` to find suitable node specifications
                 2. **Image Selection**: Use system namespace to discover compatible images
                 3. **Request Validation**: Use `/infraDynamicCheckRequest` to validate configuration before deployment
                 4. **Optional Preview**: Use `/infraDynamicReview` to estimate costs and review configuration
                 5. **Deployment**: Submit Infra dynamic request with failure policy and deployment options
-
                 **Failure Policies (PolicyOnPartialFailure):**
                 - **`continue`** (default): Create Infra with successful nodes, failed nodes remain for manual refinement
                 - **`rollback`**: Delete entire Infra if any node fails (all-or-nothing deployment)
                 - **`refine`**: Automatically clean up failed nodes, keep successful ones (recommended for large deployments)
-
                 **Deployment Options:**
                 - **`hold`**: Create Infra object but hold node provisioning for manual approval
                 - **Normal**: Proceed with immediate node provisioning after resource creation
-
                 **Multi-Cloud Example Configuration:**
                 ```json
                 {
@@ -3940,16 +4091,13 @@ serviceActions:
                 ]
                 }
                 ```
-
                 **Performance Considerations:**
                 - node provisioning occurs in parallel across providers
                 - Network resources are created concurrently where possible
                 - Large deployments (>10 nodes) automatically use optimized batching
                 - Built-in rate limiting prevents CSP API throttling
-
                 **Monitoring and Post-Deployment:**
-                - Optional CB-Dragonfly monitoring agent installation
-                - Custom post-deployment command execution
+                - Custom post-deployment script (postScript) execution
                 - Real-time status tracking and progress updates
                 - Automatic resource labeling and metadata management
         PostInfraDynamicCheckRequest:
@@ -3957,49 +4105,41 @@ serviceActions:
             resourcePath: /infraDynamicCheckRequest
             description: |-
                 **⚠️ DEPRECATED: This endpoint is deprecated and will be removed in a future version. Please use `/infraDynamicReview` instead for comprehensive validation and cost estimation.**
-
                 Validate resource availability and discover optimal connection configurations before creating Infra dynamically.
                 This endpoint provides comprehensive resource validation and connection discovery for Infra planning:
-
                 **Resource Validation Process:**
                 1. **Specification Analysis**: Validates that requested common specs exist and are accessible
                 2. **Provider Discovery**: Identifies available cloud providers and regions for each specification
                 3. **Connectivity Assessment**: Tests connection configurations and CSP API accessibility
                 4. **Quota Verification**: Checks available quotas and resource limits where possible
                 5. **Compatibility Matrix**: Generates matrix of viable spec-provider-region combinations
-
                 **Connection Configuration Discovery:**
                 - **Available Providers**: Lists all configured cloud providers (AWS, Azure, GCP, etc.)
                 - **Active Regions**: Shows available regions per provider with connectivity status
                 - **Specification Mapping**: Maps common specs to provider-specific instance types
                 - **Image Compatibility**: Validates image availability across different providers/regions
                 - **Network Capabilities**: Identifies supported network features and configurations
-
                 **Pre-Deployment Validation:**
                 - **Resource Existence**: Confirms all specified resources exist in system namespace
                 - **Permission Verification**: Validates CSP credentials and required permissions
                 - **API Connectivity**: Tests connection to CSP APIs and service endpoints
                 - **Dependency Resolution**: Identifies any missing dependencies or prerequisites
-
                 **Optimization Recommendations:**
                 - **Cost-Effective Regions**: Suggests regions with lower pricing for specified resources
                 - **Performance Optimization**: Recommends regions with better network performance
                 - **Availability Zone**: Identifies optimal AZ distribution for high availability
                 - **Resource Bundling**: Suggests efficient resource combinations and groupings
-
                 **Output Information:**
                 - **Connection Candidates**: List of viable connection configurations
                 - **Provider Capabilities**: Detailed capabilities matrix per provider
                 - **Resource Status**: Real-time availability status for each requested resource
                 - **Recommendation Summary**: Actionable recommendations for optimal deployment
-
                 **Use Cases:**
                 - Pre-validate Infra configuration before expensive deployment operations
                 - Discover optimal provider/region combinations for cost or performance
                 - Troubleshoot resource availability issues during Infra planning
                 - Generate connection configuration templates for standardized deployments
                 - Assess infrastructure capacity and planning constraints
-
                 **Integration Workflow:**
                 1. Use this endpoint to validate and discover connection options
                 2. Review recommendations and adjust specifications if needed
@@ -4012,7 +4152,6 @@ serviceActions:
                 Create a new Infra by applying an Infra Dynamic Template.
                 The template provides the base node configuration, and the apply request
                 allows overriding the Infra name and description.
-
                 **Override Behavior (Phase 1):**
                 - `name` (required): Name for the new Infra
                 - `description` (optional): Overrides the template's description
@@ -4024,7 +4163,6 @@ serviceActions:
                 Review and validate a node dynamic addition request for an existing Infra before actual provisioning.
                 This endpoint provides comprehensive validation for adding new nodes to existing Infras without actually creating resources.
                 It checks resource availability, validates specifications and images, estimates costs, and provides detailed recommendations.
-
                 **Key Features:**
                 - Validates node specification and image against CSP availability
                 - Checks compatibility with existing Infra configuration
@@ -4032,18 +4170,15 @@ serviceActions:
                 - Identifies potential configuration issues and warnings
                 - Recommends optimization strategies
                 - Non-invasive validation (no resources are created)
-
                 **Review Status:**
                 - `Ready`: node can be added successfully
                 - `Warning`: node can be added but with configuration warnings
                 - `Error`: Critical errors prevent node addition
-
                 **Infra Integration Validation:**
                 - Ensures target Infra exists and is in a compatible state
                 - Validates network integration possibilities
                 - Checks resource naming conflicts
                 - Verifies security group and SSH key compatibility
-
                 **Use Cases:**
                 - Pre-validation before expensive node addition operations
                 - Cost estimation for scaling decisions
@@ -4056,7 +4191,6 @@ serviceActions:
                 Review and validate Infra dynamic request comprehensively before actual provisioning.
                 This endpoint performs comprehensive validation of Infra dynamic creation requests without actually creating resources.
                 It checks resource availability, validates specifications and images, estimates costs, and provides detailed recommendations.
-
                 **Key Features:**
                 - Validates all node specifications and images against CSP availability
                 - Provides cost estimation (including partial estimates when some costs are unknown)
@@ -4064,12 +4198,10 @@ serviceActions:
                 - Recommends optimization strategies
                 - Shows provider and region distribution
                 - Non-invasive validation (no resources are created)
-
                 **Review Status:**
                 - `Ready`: All nodes can be created successfully
                 - `Warning`: nodes can be created but with configuration warnings
                 - `Error`: Critical errors prevent Infra creation
-
                 **Use Cases:**
                 - Pre-validation before expensive Infra creation
                 - Cost estimation and planning
@@ -4081,14 +4213,12 @@ serviceActions:
             description: |-
                 Create a reusable Infra Dynamic Template. Templates store Infra dynamic creation
                 request configurations that can be applied later to create Infras with consistent settings.
-
                 **Template Contents:**
                 - node specifications (specId, imageId) for each nodegroup
                 - NodeGroup sizing and naming
                 - Network and disk configuration
-                - Post-deployment commands
+                - Post-deployment script (postScript)
                 - Monitoring agent options
-
                 Templates can be created manually or extracted from existing Infras.
         PostInfraNode:
             method: post
@@ -4096,48 +4226,41 @@ serviceActions:
             description: |-
                 Create and add a group of identical virtual machines (nodegroup) to an existing Infra using detailed specifications.
                 This endpoint provides precise control over node configuration and placement within existing infrastructure:
-
                 **NodeGroup Creation Process:**
                 1. **Infra Integration**: Validates target Infra exists and can accommodate new nodes
                 2. **Resource Validation**: Verifies all specified resources (specs, images, networks) exist and are accessible
                 3. **Homogeneous Deployment**: Creates multiple identical nodes with consistent configuration
                 4. **Network Integration**: Integrates new nodes with existing Infra networking and security policies
                 5. **Group Management**: Establishes nodegroup for collective management and operations
-
                 **Detailed Configuration Control:**
                 - **Specific Resource References**: Uses exact resource IDs rather than common specifications
                 - **Network Placement**: Precise control over VNet, subnet, and security group assignment
                 - **Storage Configuration**: Detailed disk configuration including type, size, and performance tiers
                 - **Instance Customization**: Full control over node specifications, images, and metadata
                 - **Security Settings**: Explicit security group and SSH key configuration
-
                 **NodeGroup Benefits:**
                 - **Collective Operations**: Perform operations on entire nodegroup simultaneously
                 - **Homogeneous Scaling**: All nodes in nodegroup share identical configuration
                 - **Simplified Management**: Single configuration template for multiple nodes
                 - **Consistent Naming**: Automatic sequential naming (e.g., web-1, web-2, web-3)
                 - **Group Policies**: Apply scaling, monitoring, and lifecycle policies at nodegroup level
-
                 **Use Cases:**
                 - **Application Tiers**: Deploy multiple instances of web servers, application servers, or databases
                 - **Load Distribution**: Create multiple identical nodes for load balancing scenarios
                 - **High Availability**: Deploy redundant instances across availability zones
                 - **Batch Processing**: Create worker nodes for distributed computing workloads
                 - **Development Environments**: Provision identical development or testing instances
-
                 **Configuration Requirements:**
                 - **Resource IDs**: Must specify exact resource identifiers (not common specs)
                 - **Network Configuration**: VNet, subnet, and security group must exist and be compatible
                 - **SSH Keys**: Must specify valid SSH key pairs for access management
                 - **Image Compatibility**: Specified image must be available in target region
                 - **Quota Validation**: Sufficient CSP quotas must be available for all requested nodes
-
                 **NodeGroup Size Considerations:**
                 - **Small Groups (1-5 nodes)**: Fast deployment, minimal resource contention
                 - **Medium Groups (6-20 nodes)**: Optimized parallel deployment with resource batching
                 - **Large Groups (21+ nodes)**: Advanced deployment strategies to avoid CSP rate limits
                 - **Resource Limits**: Respects CSP quotas and CB-Tumblebug configuration limits
-
                 **Post-Deployment Integration:**
                 - NodeGroup becomes integral part of parent Infra
                 - All nodes inherit Infra-level monitoring and management policies
@@ -4149,45 +4272,38 @@ serviceActions:
             description: |-
                 Dynamically add new virtual machines to an existing Infra using common specifications and automated resource management.
                 This endpoint provides elastic scaling capabilities for running Infras:
-
                 **Dynamic node Addition Process:**
                 1. **Infra Validation**: Verifies target Infra exists and is in a valid state for expansion
                 2. **Resource Discovery**: Resolves common spec and image to provider-specific resources
                 3. **Network Integration**: Automatically configures new nodes to use existing Infra network resources
                 4. **NodeGroup Management**: Creates new nodegroups or expands existing ones based on configuration
                 5. **Status Synchronization**: Updates Infra status and metadata to reflect new node additions
-
                 **Integration with Existing Infrastructure:**
                 - **Network Reuse**: New nodes automatically join existing VNets and security groups
                 - **SSH Key Sharing**: Uses existing SSH keys for consistent access management
                 - **Monitoring Integration**: New nodes inherit monitoring configuration from parent Infra
                 - **Label Propagation**: Applies Infra-level labels and policies to new nodes
                 - **Resource Consistency**: Maintains naming conventions and resource organization
-
                 **Scaling Scenarios:**
                 - **Horizontal Scaling**: Add more instances to handle increased workload
                 - **Multi-Region Expansion**: Deploy nodes in new regions while maintaining Infra cohesion
                 - **Provider Diversification**: Add nodes from different cloud providers for redundancy
                 - **Workload Specialization**: Deploy nodes with different specifications for specific tasks
-
                 **Configuration Requirements:**
                 - `specId`: Must specify valid node specification from system namespace
                 - `imageId`: Must specify valid image compatible with target provider/region
                 - `name`: Becomes nodegroup name; nodes will be named with sequential suffixes
                 - `nodeGroupSize`: Number of identical nodes to create (default: 1)
-
                 **Network and Security:**
                 - New nodes automatically inherit security group rules from existing Infra
                 - Network connectivity to existing nodes is established automatically
                 - Firewall rules and access policies are applied consistently
                 - SSH access is configured using existing key pairs
-
                 **Example Use Cases:**
                 - Scale out web tier during traffic spikes
                 - Add GPU instances for machine learning workloads
                 - Deploy edge nodes in additional geographic regions
                 - Add specialized storage or database nodes to existing application stack
-
                 **Post-Addition Operations:**
                 - New nodes are immediately available for standard Infra operations
                 - Can be individually managed or grouped with existing nodegroups
@@ -4199,55 +4315,47 @@ serviceActions:
             description: |-
                 Horizontally scale an existing node nodegroup by adding more identical instances for increased capacity.
                 This endpoint provides elastic scaling capabilities for running application tiers:
-
                 **Scale-Out Process:**
                 1. **NodeGroup Validation**: Verifies target nodegroup exists and is in scalable state
                 2. **Template Replication**: Uses existing node configuration as template for new instances
                 3. **Resource Allocation**: Ensures sufficient CSP quotas and network resources
                 4. **Parallel Deployment**: Deploys multiple new nodes simultaneously for faster scaling
                 5. **Integration**: Seamlessly integrates new nodes into existing nodegroup and Infra
-
                 **Configuration Inheritance:**
                 - **node Specifications**: New nodes inherit exact specifications from existing nodegroup members
                 - **Network Settings**: Automatically placed in same VNet, subnet, and security groups
                 - **SSH Keys**: Use same SSH key pairs for consistent access management
                 - **Monitoring**: Inherit monitoring agent configuration and policies
                 - **Labels and Metadata**: Propagate all labels and metadata from parent nodegroup
-
                 **Scaling Scenarios:**
                 - **Traffic Spikes**: Quickly add capacity during high-demand periods
                 - **Seasonal Scaling**: Scale out for predictable demand increases
                 - **Performance Optimization**: Add instances to reduce per-node resource utilization
                 - **Geographic Expansion**: Scale existing workloads to handle broader user base
                 - **Fault Tolerance**: Increase redundancy by adding more instances
-
                 **Intelligent Scaling:**
                 - **Sequential Naming**: New nodes follow established naming pattern (e.g., web-4, web-5, web-6)
                 - **Load Distribution**: New nodes are distributed optimally across availability zones
                 - **Resource Efficiency**: Reuses existing network and security infrastructure
                 - **Minimal Disruption**: Scaling occurs without affecting existing node operations
                 - **Consistent Configuration**: Ensures all nodes in nodegroup remain homogeneous
-
                 **Operational Benefits:**
                 - **Zero Downtime**: Existing nodes continue running during scale-out operation
                 - **Immediate Availability**: New nodes are ready for traffic as soon as deployment completes
                 - **Unified Management**: All nodes (old and new) managed through single nodegroup
                 - **Policy Consistency**: All scaling and management policies apply uniformly
                 - **Monitoring Integration**: New nodes automatically included in existing monitoring dashboards
-
                 **Scale-Out Considerations:**
                 - **CSP Quotas**: Verifies sufficient instance, network, and storage quotas
                 - **Region Capacity**: Ensures target region has capacity for requested instance types
                 - **Network Limits**: Validates that VNet can accommodate additional nodes
                 - **Cost Impact**: Additional nodes incur proportional CSP billing costs
                 - **Application Readiness**: Applications should be designed to handle additional instances
-
                 **Post-Scale Operations:**
                 - New nodes immediately participate in nodegroup operations
                 - Can be individually managed while maintaining nodegroup membership
                 - Support for further scaling operations (scale-out or scale-in)
                 - Ready for application deployment and load balancer integration
-
                 **Best Practices:**
                 - Monitor application performance before and after scaling
                 - Ensure load balancers are configured to include new instances
@@ -4265,14 +4373,20 @@ serviceActions:
             method: post
             resourcePath: /ns/{nsId}/infra/{infraId}/snapshot
             description: Create snapshots for the first running node in each nodegroup of an Infra in parallel
+        PostInitScriptTemplate:
+            method: post
+            resourcePath: /ns/{nsId}/template/initScript
+            description: |-
+                Create a reusable init script Template. An init script runs on a Node at first boot
+                (delivered as cloud-init user data) and is referenced from `initScript.templateId` or
+                `initScript.scripts[].templateId` of an Infra or NodeGroup request.
+                Templates in the `system` namespace are shared with every namespace; a template with the
+                same id in the request namespace takes precedence. The script is run by bash with the
+                `TB_*` node identity variables and the template/request `env` exported.
         PostInstallBenchmarkAgentToInfra:
             method: post
             resourcePath: /ns/{nsId}/installBenchmarkAgent/infra/{infraId}
             description: Install the benchmark agent to specified Infra
-        PostInstallMonitorAgentToInfra:
-            method: post
-            resourcePath: /ns/{nsId}/monitoring/install/infra/{infraId}
-            description: Install monitoring agent (CB-Dragonfly agent) to Infra
         PostK8sCluster:
             method: post
             resourcePath: /ns/{nsId}/k8sCluster
@@ -4305,9 +4419,7 @@ serviceActions:
                 (PoC API. For developers only, and do not use in production.)
                 Create multiple K8sClusters in parallel from common spec and image.
                 If namePrefix is provided, cluster names will be auto-generated as '{namePrefix}-{csp}-{number}' (e.g., 'across-aws-1', 'across-alibaba-2').
-
                 If namePrefix is not provided, each cluster must have a name specified.
-
                 **Example request body:**
                 ```json
                 {
@@ -4337,7 +4449,6 @@ serviceActions:
                 Provision a new set of K8s clusters by applying a K8s Cluster Dynamic Template.
                 The template provides the full K8sMultiClusterDynamicReq configuration, and the
                 apply request allows overriding the namePrefix and description.
-
                 **Override Behavior (Phase 1):**
                 - `namePrefix` (required): Overrides the namePrefix for all clusters
                 - `description` (optional): Propagated to each cluster's description
@@ -4362,10 +4473,49 @@ serviceActions:
             method: post
             resourcePath: /ns/{nsId}/infra/{infraId}/node/{nodeId}/dataDisk
             description: Provisioning (Create and attach) dataDisk. The dataDisk is created in the Node's zone unless a zone is given.
+        PostNodeTerminalTicket:
+            method: post
+            resourcePath: /ns/{nsId}/infra/{infraId}/node/{nodeId}/terminal/ticket
+            description: Validates access to the target Infra Node and returns a short-lived, single-use ticket for upgrading GET /ws/terminal to an interactive PTY shell.
+        PostNotifierNtfy:
+            method: post
+            resourcePath: /notifier/ntfy
+            description: 'Creates an Infra from the template (default infra-ntfy) in the given namespace (default: system), installs ntfy with TLS and token auth, registers it as the notifier, and runs a round-trip test. Takes a few minutes.'
+        PostNotifierPublish:
+            method: post
+            resourcePath: /notifier/publish
+            description: Publishes a JSON message with the given kind. data must be a JSON object; its fields are merged into the message.
+        PostNotifierReader:
+            method: post
+            resourcePath: /notifier/reader
+            description: Creates an ntfy user that can only read the notifier topic, for subscribing from the ntfy app, web UI or curl. The password is generated when omitted and returned only in this response.
+        PostNotifierTest:
+            method: post
+            resourcePath: /notifier/test
+            description: Run a publish/subscribe round-trip test on the notifier
         PostNs:
             method: post
             resourcePath: /ns
             description: Create namespace
+        PostObservabilityReader:
+            method: post
+            resourcePath: /observability/reader
+            description: Creates a read-only Grafana user on the stack. The password is returned once.
+        PostObservabilityStack:
+            method: post
+            resourcePath: /observability/stack
+            description: |-
+                Creates one VM from an Infra template (default `infra-obs`, namespace `system`), installs nginx (TLS),
+                an OTel Collector gateway, Prometheus, Loki and Grafana with CB-Tumblebug dashboards, mirrors the agent
+                packages, and registers the stack. With `domainName` (a Route53 hosted zone) the stack gets a DNS name
+                and a Let's Encrypt certificate; otherwise a self-signed certificate is used and its CA is stored.
+                Takes several minutes.
+        PostObservabilityTest:
+            method: post
+            resourcePath: /observability/test
+            description: |-
+                Sends one metric and one log line to the OTLP endpoint and, when Grafana admin access is configured,
+                waits until both can be queried back through Grafana.
         PostRDBMS:
             method: post
             resourcePath: /ns/{nsId}/resources/rdbms
@@ -4380,41 +4530,36 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/rdbms/{rdbmsId}/database
             description: |-
                 Creates a logical database inside an Available RDBMS instance via CB-Spider.
-                adminUserPassword (the instance's admin login password) is required in the
-                request body and is never persisted by Tumblebug (see
-                docs/feature_guide/rdbms-management.md's Features section) — forwarded to
-                CB-Spider for this call only.
+                Optional charset and collation fields are supported for MySQL and MariaDB instances (Alibaba MariaDB supports charset only).
+                X-Admin-User-Name and X-Admin-User-Password headers are required (not persisted by Tumblebug).
+                Private RDBMS (publicAccess=false): returns 422 immediately when the requested CSP/options require direct SQL (AWS, IBM, Azure charset-only, Tencent collation, NCP/NHN charset or collation).
+                See https://github.com/cloud-barista/cb-tumblebug/blob/main/docs/feature_guide/rdbms-management.md#direct-sql-and-tls-alternatives-for-private-rdbms for direct SQL alternatives.
+                Note: Setting charset/collation on NCP requires CB-Spider network access to the private VPC endpoint (sys.ncp_create_db), and on NHN Cloud requires 'Direct Control' enabled in the NHN Console.
         PostRegisterCSPNativeNode:
             method: post
             resourcePath: /ns/{nsId}/registerCspNode
             description: |-
                 Import and register pre-existing virtual machines from cloud service providers into CB-Tumblebug management.
                 This endpoint allows you to bring existing CSP resources under CB-Tumblebug control without recreating them:
-
                 **Registration Process:**
                 1. **Discovery**: Validates that the specified node exists in the target CSP
                 2. **Metadata Import**: Retrieves node configuration, network settings, and current status
                 3. **Resource Mapping**: Creates CB-Tumblebug resource objects that reference the existing CSP resources
                 4. **Status Synchronization**: Aligns CB-Tumblebug status with actual CSP node state
                 5. **Management Integration**: Enables CB-Tumblebug operations on the registered nodes
-
                 **Supported node States:**
                 - Running nodes (most common use case)
                 - Stopped nodes (will be registered with current state)
                 - nodes with attached storage and network interfaces
-
                 **Resource Compatibility:**
                 - node must exist in a supported CSP (AWS, Azure, GCP, etc.)
                 - Network resources (VPC, subnets, security groups) will be discovered and mapped
                 - Storage volumes and attached disks will be registered automatically
                 - SSH keys and security configurations will be imported
-
                 **Post-Registration Capabilities:**
                 - Standard CB-Tumblebug node lifecycle operations (start, stop, terminate)
-                - Monitoring agent installation (if CB-Dragonfly is configured)
                 - Command execution and automation
                 - Integration with other CB-Tumblebug Infras
-
                 **Important Notes:**
                 - Registration does not modify the existing node configuration
                 - Original CSP billing and resource management still applies
@@ -4433,21 +4578,17 @@ serviceActions:
             resourcePath: /registerCspResources/schedule
             description: |-
                 Create a scheduled job to periodically register CSP-native resources (vNet, securityGroup, sshKey, node) into CB-Tumblebug
-
                 **Resource Registration Behavior:**
                 This job registers CSP-native resources based on the `connectionName` field:
                 - If `connectionName` is specified: Registers resources from the **specified connection only**
                 - If `connectionName` is empty or omitted: Registers resources from **all available connections**
-
                 **Usage Examples:**
                 - Single connection: `{"jobType": "registerCspResources", "nsId": "default", "intervalSeconds": 60, "connectionName": "aws-ap-northeast-2", "infraNamePrefix": "infra-01"}`
                 - All connections: `{"jobType": "registerCspResources", "nsId": "default", "intervalSeconds": 60, "connectionName": "", "infraNamePrefix": "infra-all"}` or `{"jobType": "registerCspResources", "nsId": "default", "intervalSeconds": 60, "infraNamePrefix": "infra-all"}`
-
                 **Job Status Values:**
                 - `Scheduled`: Job is scheduled and waiting for the next execution time
                 - `Executing`: Job is currently running the task
                 - `Stopped`: Job has been stopped and deleted
-
                 **Job Lifecycle:**
                 1. Create job (this API) → Status: `Scheduled`, **executes immediately**
                 2. First execution starts → Status: `Executing`
@@ -4456,17 +4597,14 @@ serviceActions:
                 5. Pause job → `enabled: false`, Status: `Scheduled` (no execution)
                 6. Resume job → `enabled: true`, Status: `Scheduled` (resumes execution)
                 7. Delete job → Status: `Stopped`, job removed permanently
-
                 **Failure Handling:**
                 - Tracks `successCount`, `failureCount`, `consecutiveFailures`
                 - Auto-disables after 5 consecutive failures (`autoDisabled: true`)
                 - Auto-recovers when next execution succeeds
-
                 **Timeout Protection:**
                 - Default execution timeout: 30 minutes
                 - Jobs exceeding timeout are marked as failed
                 - Server restart during execution marks job as interrupted
-
                 **Duplicate Prevention:**
                 - System checks for existing jobs with same configuration
                 - Configuration uniqueness based on: jobType + nsId + connectionName + infraNamePrefix + option + infraFlag
@@ -4482,7 +4620,6 @@ serviceActions:
                 Create a new SecurityGroup by applying a SecurityGroup Template.
                 The template provides the base SecurityGroup configuration (connectionName, vNetId, firewallRules),
                 and the apply request allows overriding the SecurityGroup name and description.
-
                 **Override Behavior (Phase 1):**
                 - `name` (required): Name for the new SecurityGroup
                 - `description` (optional): Overrides the template's description
@@ -4493,26 +4630,20 @@ serviceActions:
             description: |-
                 Create a reusable SecurityGroup Template. Templates store SecurityGroup creation
                 request configurations that can be applied later to create SecurityGroups with consistent settings.
-
                 **Template Contents:**
                 - Connection name (cloud provider and region)
                 - vNet ID for the security group
                 - Firewall rules (ports, protocol, direction, CIDR)
                 - Description
-
                 Templates can be created manually with desired SecurityGroup configurations.
         PostSiteToSiteVpn:
             method: post
             resourcePath: /ns/{nsId}/infra/{infraId}/vpn
             description: |
                 Create a site-to-site VPN
-
                 The supported CSP sets are as follows:
-
                 - AWS and one of CSPs in Azure, GCP, Alibaba, Tencent, and IBM
-
                 - Note: It will take about `15 ~ 45 minutes`.
-
                 - Note: A one-time retry is performed to handle transient failures caused by CSP-internal timing issues between dependent resources.
         PostSpec:
             method: post
@@ -4527,7 +4658,6 @@ serviceActions:
                 - Spec availability in DB and CSP
                 - Image availability in DB and CSP (auto-registers if found in CSP but not in DB)
                 - Cost estimation based on spec
-
                 **Use Cases:**
                 - Quick validation before node creation
                 - Pre-check for dynamic provisioning
@@ -4546,36 +4676,30 @@ serviceActions:
             description: |-
                 Create specialized Infra instances for CB-Tumblebug system operations and infrastructure probing.
                 This endpoint provisions system-level infrastructure that supports CB-Tumblebug's internal functions:
-
                 **System Infra Types:**
                 - `probe`: Creates lightweight nodes for network connectivity testing and CSP capability discovery
                 - `monitor`: Deploys monitoring infrastructure for system health and performance tracking
                 - `test`: Provisions test environments for validating CSP integrations and features
-
                 **Probe Infra Features:**
                 - **Connectivity Testing**: Validates network paths between different CSP regions
                 - **Latency Measurement**: Measures inter-region and inter-provider network performance
                 - **Feature Discovery**: Tests CSP-specific capabilities and service availability
                 - **Resource Validation**: Verifies that CB-Tumblebug can successfully provision resources
-
                 **System Namespace:**
                 - All system Infras are created in the special `system` namespace
                 - Isolated from user workloads and regular Infra operations
                 - Managed automatically by CB-Tumblebug internal processes
                 - May be used for background maintenance and monitoring tasks
-
                 **Automatic Configuration:**
                 - Uses optimized node specifications for system tasks (typically minimal resources)
                 - Automatically selects appropriate regions and providers based on probe requirements
                 - Configures necessary network access and security policies
                 - Deploys with minimal attack surface and security hardening
-
                 **Lifecycle Management:**
                 - System Infras may be automatically created, updated, or destroyed by CB-Tumblebug
                 - Typically short-lived for specific system tasks
                 - Resource cleanup is handled automatically
                 - Status and results are logged for system administrators
-
                 **Use Cases:**
                 - Infrastructure health checks and validation
                 - Performance benchmarking across cloud providers
@@ -4608,7 +4732,6 @@ serviceActions:
                 Create a new vNet by applying a vNet Template.
                 The template provides the base vNet configuration (connectionName, cidrBlock, subnets),
                 and the apply request allows overriding the vNet name and description.
-
                 **Override Behavior (Phase 1):**
                 - `name` (required): Name for the new vNet
                 - `description` (optional): Overrides the template's description
@@ -4619,24 +4742,20 @@ serviceActions:
             description: |-
                 Create a reusable vNet Template. Templates store vNet creation
                 request configurations that can be applied later to create vNets with consistent settings.
-
                 **Template Contents:**
                 - Connection name (cloud provider and region)
                 - CIDR block configuration
                 - Subnet definitions (names, CIDR blocks, zones)
                 - Description
-
                 Templates can be created manually with desired vNet configurations.
         PostVpnHealthCheck:
             method: post
             resourcePath: /ns/{nsId}/infra/{infraId}/vpn/{vpnId}/health
             description: |-
                 Perform a bidirectional ping test on a site-to-site VPN using existing Infra nodes and return the results.
-
                 It finds nodes that belong to the VPN's two sites and runs ping tests
                 in both directions (site1→site2 and site2→site1) via private IP.
                 The VPN is considered healthy only when both directions succeed.
-
                 A retry strategy is used with configurable interval and max attempts
                 (default: 15s interval, 20 attempts).
         PruneObjectStorages:
@@ -4679,17 +4798,14 @@ serviceActions:
             description: |-
                 Update all Security Groups associated with a given Infra. The firewall rules of all Security Groups will be synchronized to match the requested set.
                 Update all Security Groups associated with a given Infra. The firewall rules of all associated Security Groups will be synchronized to match the requested set.
-
                 This API will add missing rules and delete extra rules so that each Security Group's rules become identical to the requested set.
                 Only firewall rules are updated; other metadata (name, description, etc.) is not changed.
-
                 Usage:
                 Use this API to update (synchronize) the firewall rules of all Security Groups associated with the specified Infra. The rules in the request body will become the only rules in each Security Group after the operation.
                 - All existing rules not present in the request will be deleted.
                 - All rules in the request that do not exist will be added.
                 - If a rule exists but differs in CIDR or port range, it will be replaced.
                 - Special protocols (ICMP, etc.) are handled in the same way.
-
                 Notes:
                 - "Ports" field supports single port ("22"), port range ("80-100"), and multiple ports/ranges ("22,80-100,443").
                 - The valid port number range is 0 to 65535 (inclusive).
@@ -4702,38 +4818,78 @@ serviceActions:
             method: put
             resourcePath: /ns/{nsId}/template/infra/{templateId}
             description: Update an existing Infra Dynamic Template.
+        PutInitScriptTemplate:
+            method: put
+            resourcePath: /ns/{nsId}/template/initScript/{templateId}
+            description: |-
+                Replace the script, env and description of an init script Template. Infras created earlier keep
+                the content they were created with; the change applies to Infras and NodeGroups created afterwards.
+        PutK8sClusterAutoscaler:
+            method: put
+            resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/autoscaler
+            description: |-
+                Change the given scale-down settings of a K8sCluster's node autoscaler and leave the others as they are.
+                Settings that GET reports as ReadOnly or NotSupported are rejected (422) before anything is changed.
+                With scope NodeGroup (e.g., NHN), the change is applied to every node group whose autoscaler is enabled.
+                On Azure the change is a cluster update and takes a few minutes.
         PutK8sClusterDynamicTemplate:
             method: put
             resourcePath: /ns/{nsId}/template/k8sCluster/{templateId}
             description: Update an existing K8s Cluster Dynamic Template.
-        PutMonitorAgentStatusInstalled:
+        PutK8sClusterStorage:
             method: put
-            resourcePath: /ns/{nsId}/monitoring/status/infra/{infraId}/node/{nodeId}
-            description: Set monitoring agent (CB-Dragonfly agent) installation status installed (for Windows node only)
+            resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/storage
+            description: |-
+                Prepare abstract storage types (e.g., ssd-general; see GET /k8sStorageInfo) on a K8sCluster:
+                enable the storage drivers the requested storage types need.
+                Returns 202 immediately; poll GET .../storage for the result. 409 when a preparation is already running.
+                StorageClasses are not created; get them from GET .../storageClassManifest.
+        PutK8sClusterStorageDriver:
+            method: put
+            resourcePath: /ns/{nsId}/k8sCluster/{k8sClusterId}/storageDriver
+            description: |-
+                Enable the CSP-managed CSI storage driver of a K8sCluster (idempotent; status may be "Updating", check with GET).
+                Only kind Block is supported (400 otherwise).
+                Usually not needed: PUT .../storage enables the drivers that the requested storage types need.
+        PutK8sMultiClusterStorage:
+            method: put
+            resourcePath: /ns/{nsId}/k8sStorage
+            description: |-
+                Run PUT .../k8sCluster/{k8sClusterId}/storage on the listed K8sClusters (empty: all in the namespace) in parallel.
+                Returns 202 with a per-cluster result.
         PutNodeDataDisk:
             method: put
             resourcePath: /ns/{nsId}/infra/{infraId}/node/{nodeId}/dataDisk
             description: Attach/Detach available dataDisk
+        PutNotifier:
+            method: put
+            resourcePath: /notifier
+            description: Registers an ntfy server and topic. CB-Tumblebug starts subscribing immediately; the write token is handed to VMs that report back.
         PutNs:
             method: put
             resourcePath: /ns/{nsId}
             description: Update namespace
+        PutObservability:
+            method: put
+            resourcePath: /observability
+            description: |-
+                Register an OTLP/HTTP endpoint (for example an existing OTel Collector or a hosted service) and,
+                optionally, the Grafana in front of it. grafanaAdminUser/Password enable the round-trip test and
+                viewer accounts. `otlpEndpoint` and `grafanaUrl` must be `http(s)://host[:port][/path]` without
+                credentials, query or fragment; link-local and metadata addresses are rejected.
         PutScheduleRegisterCspResources:
             method: put
             resourcePath: /registerCspResources/schedule/{jobId}
             description: |-
                 Update the configuration of a scheduled CSP resource registration job (interval, enabled status)
-
                 **Updatable Fields:**
                 - `intervalSeconds`: Change execution frequency (minimum 10 seconds)
                 - `enabled`: Enable (true) or disable (false) the job
-
                 **Usage Examples:**
                 - Change interval: `{"intervalSeconds": 30}` (30 seconds)
                 - Pause job: `{"enabled": false}`
                 - Resume job: `{"enabled": true}`
                 - Change both: `{"intervalSeconds": 10, "enabled": true}`
-
                 **Note:** For simpler pause/resume operations, consider using dedicated `/pause` and `/resume` endpoints
         PutScheduleRegisterCspResourcesPause:
             method: put
@@ -4754,14 +4910,12 @@ serviceActions:
                 Update Security Group: Synchronize the firewall rules of the specified Security Group to match the requested list exactly.
                 This API will add missing rules and delete extra rules so that the Security Group's rules become identical to the requested set.
                 Only firewall rules are updated; other metadata (name, description, etc.) is not changed.
-
                 Usage:
                 Use this API to update (synchronize) the firewall rules of a Security Group. The rules in the request body will become the only rules in the Security Group after the operation.
                 - All existing rules not present in the request will be deleted.
                 - All rules in the request that do not exist will be added.
                 - If a rule exists but differs in CIDR or port range, it will be replaced.
                 - Special protocols (ICMP, etc.) are handled in the same way.
-
                 Notes:
                 - "Ports" field supports single port ("22"), port range ("80-100"), and multiple ports/ranges ("22,80-100,443").
                 - The valid port number range is 0 to 65535 (inclusive).
@@ -4807,6 +4961,24 @@ serviceActions:
             method: post
             resourcePath: /k8sClusterRecommendNode
             description: Recommend K8sCluster's Node plan (filter and priority) Find details from https://github.com/cloud-barista/cb-tumblebug/discussions/1234
+        RecommendK8sNodeCount:
+            method: post
+            resourcePath: /ns/{nsId}/k8sClusterRecommendNodeCount
+            description: |-
+                Compute how many nodes each K8sCluster needs so that a workload demand fits, at the least node cost.
+                The capacity of a node is what pods can request on it. CB-Tumblebug does not connect to the clusters, so the caller
+                gives it in nodeCapacity: for each cluster, every node of its node group as `kubectl describe node` shows it
+                (Allocatable cpu/memory, and the cpu/memory Requests under "Allocated resources"), read before the workload is deployed.
+                The smallest node requests are taken as the system pods on every node (DaemonSet, static pods) and the rest as
+                those that run once per cluster (e.g., CoreDNS); with one node given, all of them are counted on every node (a warning tells so).
+                The price is the spec price. A cluster whose node group or spec cannot be found is left out with a reason.
+                Only one node group per cluster is sized: the one with the most nodes.
+                Nothing is stored and no cluster is changed. Apply the recommended sizes with the node group autoscaleSize API
+                (PUT /ns/{nsId}/k8sCluster/{k8sClusterId}/k8sNodeGroup/{k8sNodeGroupName}/autoscaleSize); the replicas are
+                divided at run time by the multi-cluster scheduler (e.g., Karmada dynamicWeight) from the nodes that exist.
+                When the CSP runs a node autoscaler for the node group (autoscaler: builtin, from the CB-Spider autoscaler API and the
+                node group setting), the planned node count becomes the minimum and the autoscaler may grow the node group up to
+                maxNodesPerCluster; otherwise (none) the node group is held at the planned count.
         RecommendSpec:
             method: post
             resourcePath: /recommendSpec
@@ -4835,7 +5007,6 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/vNet/reconcile
             description: |-
                 Reconcile all VNets and their subnets in the namespace by comparing TB metadata with CSP state. TB metadata is the source of truth; only TB-registered resources are reconciled.
-
                 ⚠️ **PERFORMANCE NOTE**: Reconciliation may take 1-2 minutes per cloud connection due to CSP API response time. Plan accordingly for namespaces with multiple cloud connections.
         ReconcileObjectStorage:
             method: put
@@ -4855,22 +5026,18 @@ serviceActions:
             description: |-
                 Manually record a provisioning success or failure event for historical tracking and analysis.
                 This endpoint allows external systems or manual processes to contribute to provisioning history:
-
                 **Use Cases:**
                 - **External Provisioning Tools**: Record events from non-CB-Tumblebug provisioning systems
                 - **Manual Testing**: Log results from manual deployment tests
                 - **Migration**: Import historical data from other systems
                 - **Integration**: Connect with CI/CD pipelines for comprehensive tracking
-
                 **Event Types:**
                 - **Success Events**: Only recorded if previous failures exist for the spec
                 - **Failure Events**: Always recorded to build failure pattern database
-
                 **Data Quality:**
                 - Provide accurate timestamps for proper chronological analysis
                 - Include detailed error messages for failure events
                 - Use consistent spec ID and image name formats
-
                 **Impact on System:**
                 - Contributes to risk analysis algorithms
                 - Affects future Infra review recommendations
@@ -4884,25 +5051,20 @@ serviceActions:
             resourcePath: /cloudInfo/{providerName}
             description: |-
                 Add (or replace) a cloud provider definition without editing assets/cloudinfo.yaml or restarting the server, then register it with CB-Spider.
-
                 This exists for clouds that come into being while CB-Tumblebug is running - most obviously an OpenStack that CB-Tumblebug itself deployed onto a VM it created. The definition is persisted, so it survives a restart.
-
                 Use `cloudPlatform` to name the base platform when this is an instance of one (ex: an OpenStack named `openstack-site01` sets cloudPlatform to `openstack`); CB-Spider selects its driver from that. Registering credentials is a separate, subsequent call to POST /credential.
         RegisterCspNativeResources:
             method: post
             resourcePath: /registerCspResources
             description: |-
                 Register CSP Native Resources (vNet, securityGroup, sshKey, node) to CB-Tumblebug.
-
                 **New filtering approach (recommended):**
                 - Provider only: Registers resources from all connections of the specified provider
                 - Provider + Region: Registers resources from all zones within the region
                 - Provider + Region + Zone: Registers resources from specific zone
                 - All empty: Registers resources from **all available connections**
-
                 **Backward compatibility:**
                 - `connectionName` is still supported but deprecated. Use provider/region/zone instead.
-
                 **Usage Examples:**
                 - All AWS: `{"provider": "aws", "nsId": "default"}`
                 - AWS Seoul region: `{"provider": "aws", "region": "ap-northeast-2", "nsId": "default"}`
@@ -4914,9 +5076,7 @@ serviceActions:
             resourcePath: /registerCspResourcesAll
             description: |-
                 **DEPRECATED**: This endpoint is deprecated. Please use `/registerCspResources` with empty `connectionName` instead.
-
                 This endpoint now redirects to `/registerCspResources` for unified API behavior.
-
                 **Migration Guide:**
                 - Old: `POST /registerCspResourcesAll` with `{"nsId": "default", "infraNamePrefix": "infra-all"}`
                 - New: `POST /registerCspResources` with `{"connectionName": "", "nsId": "default", "infraNamePrefix": "infra-all"}`
@@ -4927,10 +5087,8 @@ serviceActions:
                 Finds CSP resources (VMs, VNets, SGs, SSHKeys) that exist on the CSP but are
                 no longer tracked in CB-TB, causing DependencyViolation errors when trying to
                 delete shared resources (e.g. `DELETE /ns/{nsId}/sharedResources`).
-
                 When `connectionName` is omitted, all connections that have shared resources
                 in the namespace are scanned automatically.
-
                 Discovered resources are registered with the given `infraNamePrefix` (default: "dep")
                 so they can be inspected and cleanly deleted through CB-TB afterwards.
         RemoveBastionNodes:
@@ -4958,22 +5116,18 @@ serviceActions:
             resourcePath: /ns/{nsId}/infra/{infraId}/nodeGroupDynamic/{nodeGroupId}
             description: |-
                 Replace a NodeGroup that could not be provisioned, using the same name.
-
                 Some failures cannot be retried: an image the CSP does not have, a root disk too
                 small for the flavor. Re-sending the same request fails identically — the request
                 has to change. This clears the failed Nodes and creates the NodeGroup again from
                 the corrected request, so its record carries the new values too.
-
                 The request body is the same shape as adding a NodeGroup, so it can be validated
                 first with POST /ns/{nsId}/infra/{infraId}/nodeGroupDynamicReview.
-
                 Refused rather than guessed when clearing could destroy something:
                 - 409 if any Node of the group is not failed — add a new NodeGroup instead
                 - 409 if a failed Node still names a CSP resource — run action=reconcile to rescue
                 it or action=refine to remove it first
                 - 400 if the request carries a different specId; instance type decides cost,
                 performance and availability together, so changing it is a new NodeGroup
-
                 A zone in the body is ignored: pinning one derives a zone-scoped shared VNet, which
                 would place the new Nodes in a separate VPC from the rest of the Infra.
         RestDeleteObjectStorage:
@@ -4981,16 +5135,29 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/objectStorage/{osId}
             description: |-
                 Delete an object storage (bucket).
-
-                **Query option (mutually exclusive — specify at most one):**
-
+                **Query option (mutually exclusive - specify at most one):**
                 | option | Description |
                 |--------|-------------|
                 | (none) | Standard delete. Fails if the bucket is not empty. |
-                | `empty` | Empty the bucket first, then delete. |
-                | `force` | Force delete bucket with all contents (passed to Spider as `force=true`). Behaviour varies by CSP; use when standard delete is not sufficient. |
-
+                | `empty` | Empty all objects in the bucket while keeping the bucket itself. |
+                | `force` | Empty all objects and force-delete the bucket and its metadata (passed to Spider as `force=true`). |
                 To clean up metadata for a bucket whose CSP resource is already gone, use `PUT .../reconcile` followed by `POST .../prune` instead of a delete option.
+        RestoreDataDisk:
+            method: put
+            resourcePath: /ns/{nsId}/resources/dataDisk/{dataDiskId}/restore
+            description: Cancel a pending deletion and return the Data Disk to Available. Allowed only while the CSP resource still exists.
+        RestoreSecurityGroup:
+            method: put
+            resourcePath: /ns/{nsId}/resources/securityGroup/{securityGroupId}/restore
+            description: Cancel a pending deletion and return the Security Group to Available. Allowed only while the CSP resource still exists.
+        RestoreSshKey:
+            method: put
+            resourcePath: /ns/{nsId}/resources/sshKey/{sshKeyId}/restore
+            description: Cancel a pending deletion and return the SSH Key to Available. Allowed only while the CSP resource still exists.
+        RestoreVNet:
+            method: put
+            resourcePath: /ns/{nsId}/resources/vNet/{vNetId}/restore
+            description: Cancel a pending deletion and return the VNet to Available. Allowed only while the CSP resource still exists.
         RetrieveRegionListFromCsp:
             method: get
             resourcePath: /regionFromCsp
@@ -5000,19 +5167,16 @@ serviceActions:
             resourcePath: /ns/{nsId}/infra/{infraId}/retryFailedNodes
             description: |-
                 Re-create the retriable failed Nodes of the Infra, one Node at a time.
-
                 Each replacement keeps the failed Node's exact configuration — zone, subnet, VNet,
                 security group, key, spec, image and root disk — so it stays on the same private
                 network as its siblings. Use attemptsPerNode with intervalSeconds to keep trying
                 while a CSP capacity shortage clears.
-
                 Each target names one failed Node and the settings for it: an optional zone,
                 resolved to a subnet of that Node's own VNet, and assumeResolved to retry a Node
                 the classifier ruled out because the block was lifted outside CB-Tumblebug (a
                 quota granted, a permission fixed). An empty targets list retries every retriable
                 failed Node. The original failed Node record is removed once its replacement is
                 up, unless keepFailedNodes is set.
-
                 A target's zone never leaves the Node's VNet: it selects a subnet of that zone, or
                 adds one, so the replacement keeps the VPC, security group and key. This is not the
                 zone field of a dynamic provisioning request, which builds a separate zone-scoped
@@ -5022,10 +5186,8 @@ serviceActions:
             resourcePath: /ns/{nsId}/infra/{infraId}/retryFailedNodesReview
             description: |-
                 Classify every failed Node in the Infra and report whether re-creating it can succeed.
-
                 Nothing is created. Each plan carries the classified CSP failure, the action
                 (retryInPlace or none), a reason, and the hourly cost of one replacement.
-
                 A retry re-creates the Node with the identical configuration — same zone, subnet,
                 VNet, security group and key. CSP capacity shortages are transient, so the same
                 request is often accepted minutes later. Failures that retrying cannot fix
@@ -5060,7 +5222,6 @@ serviceActions:
             resourcePath: /ns/{nsId}/resources/objectStorage/{osId}/versioning
             description: |
                 Set versioning configuration of an object storage (bucket)
-
                 **Note: **
                 - Versioning options: "Enabled", "Suspended", "Unversioned"
         SetSystemInitialized:
@@ -5087,6 +5248,10 @@ serviceActions:
             method: post
             resourcePath: /updateImagesFromAsset
             description: Update image information based on the cloudimage.csv asset file
+        UpdateSpecsFromAsset:
+            method: post
+            resourcePath: /updateSpecsFromAsset
+            description: Update spec information (costPerHour, accelerator, evaluationScore, etc.) based on the cloudspec.csv asset file
         ValidateRDBMS:
             method: post
             resourcePath: /ns/{nsId}/resources/rdbms/validate
