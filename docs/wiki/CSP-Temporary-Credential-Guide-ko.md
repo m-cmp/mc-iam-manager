@@ -1,6 +1,6 @@
 # CSP 임시자격증명 설정·발급 절차
 
-> 기준: mc-iam-manager **0.7.4**, mc-web-console develop(0.7.5 이후). 0.7.1 이하와 다른 점은 [10. 알려진 제약](#10-알려진-제약)과 [11. 검증 기록](#11-검증-기록)을 참고하세요.
+> 기준: mc-iam-manager **1.0.0**, mc-web-console develop(0.7.5 이후). 0.7.1 이하와 다른 점은 [10. 알려진 제약](#10-알려진-제약)과 [11. 검증 기록](#11-검증-기록)을 참고하세요.
 >
 > 내부 운영자용 실무 절차서입니다. **모든 작업을 브라우저에서** 할 수 있게 썼습니다(Keycloak Admin Console, AWS 콘솔, mc-web-console, 브라우저 개발자 도구). CLI로 하는 방법은 각 단계의 "CLI로 할 때"를 펼쳐 보세요.
 > 개념·엔티티·API 전체 목록은 [CSP Integration](CSP-Integration)을 참고하세요. 이 문서는 **AWS + OIDC**를 기준으로 쓰고, 다른 CSP는 [CSP별 차이](#8-csp별-차이)에 차이점만 정리합니다. AWS SAML은 [AWS SAML 구성 절차](CSP-AWS-SAML-Guide-ko)에 따로 있습니다.
@@ -724,7 +724,7 @@ AWS OIDC와 다른 부분만 적었습니다. 4~7단계의 화면·API 흐름은
 
 | CSP | OIDC | SAML | SECRET_KEY | 응답에 오는 값 |
 |---|---|---|---|---|
-| AWS | ✅ | ✅ | ✅ | access key / secret / session token |
+| AWS | ✅ | ✅ | ❌ (1.0.0 부터 저장 불가, OIDC·SAML 사용) | access key / secret / session token |
 | GCP | ✅ | ✅ | ✅ | OAuth2 access token |
 | Alibaba | ✅ | ✅ | ✅ | access key / secret / security token |
 | Tencent | ✅ | ✅ | ✅ | 임시 secret id / key / token |
@@ -732,7 +732,9 @@ AWS OIDC와 다른 부분만 적었습니다. 4~7단계의 화면·API 흐름은
 | IBM | ❌ (코드는 있으나 실환경에서 federation 불가 확인) | ❌ | ✅ | 등록한 고정 키 |
 | NCP, NHN, KT, OpenStack | ❌ (federation 미지원) | ❌ | ✅ | 등록한 고정 키 |
 
-SECRET_KEY는 임시자격증명이 아니라 IdP Config에 저장한 고정 키(`access_key_id`, `secret_access_key`)를 그대로 돌려주는 방식입니다.
+SECRET_KEY는 임시자격증명이 아니라 IdP Config에 저장한 장기 자격증명을 그대로 돌려주는 방식입니다. 1.0.0 부터 CSP 마다 필수 키가 다르고 응답 `credential` 에 CSP 고유 형식으로 담깁니다([SECRET_KEY 설정 절차](CSP-Setup-SecretKey-ko)). 0.7.x 는 `access_key_id`·`secret_access_key` 한 쌍만 읽습니다.
+
+CSP·인증방식별 단계별 절차는 [CSP Integration](CSP-Integration#csp-side-setup-outline)의 페이지 표에 있습니다.
 
 AWS가 아닌 CSP에는 Role 자동 생성, 권한 정책 반영, 신뢰 정책 점검·재동기화, readiness ⑦이 없습니다.
 
@@ -744,9 +746,9 @@ AWS가 아닌 CSP에는 Role 자동 생성, 권한 정책 반영, 신뢰 정책 
 |---|---|---|---|---|---|
 | GCP | IAM → Workload Identity Federation → Pool/Provider(OIDC). issuer=`<ISSUER>`, allowed audiences=`<OIDC_CLIENT>`. 권한 부여 방식은 **"서비스 계정 가장(impersonation)"** 선택 | Service Account 생성 후 `roles/iam.workloadIdentityUser` **와** `roles/iam.serviceAccountTokenCreator` 둘 다 부여 + 실제 리소스 권한(예: `roles/compute.viewer`) | WIF Provider 리소스 경로 | Service Account 이메일 | 없음 |
 | Alibaba | RAM → OIDC Provider. issuer=`<ISSUER>`, **Client ID 목록에 `<OIDC_CLIENT>` 필수** | RAM Role, `Federated`=Provider ARN | OIDC Provider ARN | RAM Role ARN | `audience` (= `<OIDC_CLIENT>`) |
-| Tencent | CAM OIDC Provider. ClientId=`<OIDC_CLIENT>`, **IdentityKey(JWKS)는 base64 인코딩** | CAM Role. 신뢰 정책 `action`은 정확히 `sts:AssumeRoleWithWebIdentity` (`sts:AssumeRole` 아님) | Provider ARN (`qcs::cam::uin/<UIN>:oidc-provider/<이름>`) | Role ARN | `secret_id`, `secret_key` (STS·CAM 권한 있는 sub-account 키) |
+| Tencent | CAM OIDC Provider. ClientId=`<OIDC_CLIENT>`, **IdentityKey(JWKS)는 base64 인코딩** | CAM Role. 신뢰 정책 `action`은 정확히 `sts:AssumeRoleWithWebIdentity` (`sts:AssumeRole` 아님) | Provider ARN (`qcs::cam::uin/<UIN>:oidc-provider/<이름>`) | Role ARN | 없음 (1.0.0 부터. 0.7.x 는 `secret_id`, `secret_key` 필요) |
 | Azure | Entra ID App Registration → Federated credentials. issuer=`<ISSUER>`, subject=`<OIDC_CLIENT>` 서비스 계정의 `sub` UUID, audience=토큰 `aud`와 동일 | 대상 구독 Access control(IAM)에서 App에 `Reader` 등 할당 (신규 App은 이름 검색이 안 될 수 있어 Object ID로 검색) | 발급에 쓰이지 않지만 비우면 안 됨. Federated credential 이름 등 식별 가능한 값 권장 | 발급에 쓰이지 않지만 비우면 안 됨. App(Client) ID 권장 | `tenant_id`, `client_id` |
-| NCP/NHN/KT 등 | 없음 | 없음 | 형식상 필수 | 형식상 필수 | `access_key_id`, `secret_access_key` (`auth_method`=`SECRET_KEY`) |
+| NCP/NHN/KT 등 | 없음 | 없음 | 비워도 됨 (1.0.0 부터. 0.7.x 는 매핑에 필요해 형식상 값) | 비워도 됨 (같음) | CSP 별 키 ([SECRET_KEY 설정 절차](CSP-Setup-SecretKey-ko)), `auth_method`=`SECRET_KEY` |
 
 Azure의 `sub` UUID는 1-1의 토큰 확인 스니펫에서 `jwt(kc.access_token).sub`로 볼 수 있습니다.
 
@@ -817,7 +819,7 @@ GCP SAML은 Keycloak SAML 클라이언트 ID가 **WIF Provider 리소스 경로�
 
 ## 10. 알려진 제약
 
-### 10-1. 현재 (mc-iam-manager 0.7.4, mc-web-console develop(0.7.5 이후))
+### 10-1. 현재 (mc-iam-manager 1.0.0, mc-web-console develop(0.7.5 이후))
 
 | # | 제약 | 영향 | 우회 |
 |---|---|---|---|
@@ -825,7 +827,7 @@ GCP SAML은 Keycloak SAML 클라이언트 ID가 **WIF Provider 리소스 경로�
 | 2 | mc-web-console에 IdP Config 등록, `cspIdpConfigId`·SAML 클라이언트 ID 입력, 진단·readiness·신뢰 정책 점검 화면 없음. CSP Accounts의 Credential Data 예시가 실제 입력값과 다름 | 화면만으로는 일부 작업 불가 | 개발자 도구에서 API |
 | 3 | mc-web-console CSP Accounts의 계정 Validate가 결과에 문제가 있어도 성공처럼 보일 수 있음 | 실패를 놓침 | 응답의 `valid`·`results[].trustPolicy`를 직접 확인(7-3) |
 | 5 | 정책 동기화(`POST /api/csp-policies/sync`)와 DB에 문서가 없는 정책의 문서 조회(`GET /api/csp-policies/id/{id}/document`)는 쓸 관리용 IdP Config를 정할 수 있어야 함. 계정 규칙: `role_arn`이 있는 활성 OIDC 1개, 없으면 관리용 값이 모두 있는 활성 SAML 1개(SECRET_KEY는 쓰지 않음). 문서 조회는 정책이 연결된 Role의 Config를 먼저 봄 | 정할 수 없으면 `400 invalid_request` | 오류 메시지의 안내대로 IdP Config를 정리(비활성화하기 전에 소속 CSP Role 확인) |
-| 6 | IdP Config 연결 테스트(`/test`)는 AWS OIDC·SECRET_KEY만 지원 | SAML·GCP·Azure는 "not implemented" | 7-3 진단 |
+| 6 | IdP Config 연결 테스트(`/test`)는 AWS 만 지원: OIDC(`role_arn`), SAML(관리용 값 `role_arn`·`saml_provider_arn`·`management_saml_client_id` 가 모두 있을 때), SECRET_KEY(1.0.0 부터 aws SECRET_KEY 는 새로 저장할 수 없어 그 전에 저장된 Config 만) | GCP·Azure·Alibaba·Tencent 와 관리용 값이 없는 AWS SAML 은 "not implemented" 또는 필요한 키 안내 | 7-3 진단 |
 | 7 | SAML 발급의 STS 세션 이름이 플랫폼 관리자 계정 이름 | CloudTrail만으로 사용자 구분 불가 | mc-iam-manager 로그와 대조 |
 
 4번은 현재 화면에서 재현되지 않아, 8번(Swagger UI 401)은 로그인 없이 열리게 바뀌어 뺐습니다. 나머지 번호는 바꾸지 않았습니다.
