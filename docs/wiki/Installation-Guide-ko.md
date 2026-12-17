@@ -76,28 +76,7 @@ flowchart TD
 
    > `.env_sample`은 레거시 샘플입니다. 현재 compose 파일에 필요한 변수(예: `MC_IAM_MANAGER_PUBLIC_DOMAIN`, nginx 포트 변수)가 빠져 있으므로 항상 `.env.setup`에서 시작하세요.
 
-3. 아래 두 가지 `.env.setup` 결함에 대한 우회 조치를 적용합니다. 적용하지 않으면 standalone 설치가 실패합니다.
-
-> **알려진 이슈 1: `MC_IAM_MANAGER_HOST`가 `http://localhost:5000`으로 덮어써짐**
-> [`.env.setup`](https://github.com/m-cmp/mc-iam-manager/blob/main/.env.setup)의 마지막 줄이 `MC_IAM_MANAGER_HOST=http://localhost:5000`으로 재정의하면서, 앞에서 정의한 `http://${MC_IAM_MANAGER_DOMAIN}:${MC_IAM_MANAGER_PORT}`를 덮어씁니다. 초기화 컨테이너 `mc-iam-manager-post-initial`은 `env_file`로 `.env`를 읽어 `$MC_IAM_MANAGER_HOST`로 API를 호출합니다. 그런데 이 컨테이너 안에서 `localhost:5000`은 mc-iam-manager가 아니므로 [Initial Setup](Initial-Setup) Step 1이 연결에 실패합니다(`docker compose config`로 보면 실제 적용값이 `http://localhost:5000`입니다).
-> 우회 방법: `.env`에서 해당 마지막 줄을 삭제하거나 `MC_IAM_MANAGER_HOST=http://mc-iam-manager:5000`으로 바꿉니다. `localhost:5000`이 맞는 경우는 호스트에서 `1_setup_manual.sh`를 직접 실행할 때뿐입니다.
-
-> **알려진 이슈 2: `.env.setup`에 nginx 포트 변수 누락**
-> [`nginx.template.local.conf`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/nginx.template.local.conf)에는 `listen ${MC_COST_OPTIMIZER_BE_PORT};`, `listen ${MC_COST_OPTIMIZER_ALARM_PORT};`, `listen ${MC_WORKFLOW_MANAGER_PROXY_PORT};`, `listen ${MC_DATA_MANAGER_PROXY_PORT};`, `listen ${MC_APPLICATION_MANAGER_PROXY_PORT};`가 있습니다. 이 변수들은 `.env.setup`에 하나도 정의되어 있지 않아서, localhost(HTTP) 프리셋은 `listen ;`을 생성하고 nginx가 기동을 거부합니다(`invalid number of arguments in "listen" directive`).
-> [`0_preset_prod.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_prod.sh)는 `set -euo pipefail`로 실행되며 각 변수를 `grep`으로 읽습니다. 변수가 하나라도 없으면 `grep`이 실패하고, 스크립트는 `nginx.conf`를 쓰기 전에 종료 코드 1로 끝납니다.
-> 우회 방법: `installAll.sh` 실행 전에 `.env`에 변수를 추가합니다. 아래 값은 mc-admin-cli 기본값과 같습니다. localhost 프리셋에서는 사용하지 않는 포트라면 아무 값이나 괜찮고, prod 프리셋은 키가 존재하기만 하면 됩니다.
->
-> ```bash
-> cat >> .env <<'EOF'
-> MC_COST_OPTIMIZER_BE_PORT=9090
-> MC_COST_OPTIMIZER_ALARM_PORT=9000
-> MC_WORKFLOW_MANAGER_PROXY_PORT=18083
-> MC_DATA_MANAGER_PROXY_PORT=3300
-> MC_APPLICATION_MANAGER_PROXY_PORT=18084
-> EOF
-> ```
->
-> 자체 서명 프리셋([`0_preset_dev.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_dev.sh) + [`nginx.template.conf`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/nginx.template.conf))은 영향을 받지 않습니다.
+> **이전 `.env.setup`에서 복사한 `.env`를 쓰는 경우:** 이전 템플릿에는 nginx 프록시 포트 변수 다섯 개(`MC_COST_OPTIMIZER_BE_PORT`, `MC_COST_OPTIMIZER_ALARM_PORT`, `MC_WORKFLOW_MANAGER_PROXY_PORT`, `MC_DATA_MANAGER_PROXY_PORT`, `MC_APPLICATION_MANAGER_PROXY_PORT`)가 없었고, 마지막 줄이 `MC_IAM_MANAGER_HOST=http://localhost:5000`이었습니다. `installAll.sh`는 `.env.setup`에 있는데 `.env`에 없는 변수를 덧붙이지만 줄을 지우지는 않습니다. 이전 `.env`에 남은 마지막 `MC_IAM_MANAGER_HOST` 줄은 직접 삭제하세요. 그대로 두면 post-init 컨테이너가 mc-iam-manager에 접속하지 못합니다. [문제 해결](Troubleshooting-ko)을 참고하세요.
 
 ## 시나리오 A: 로컬 PC 개발 환경 (HTTP, `localhost`)
 
@@ -135,7 +114,7 @@ flowchart TD
 
 1. `container-volume/certbot/www`에서 `/.well-known/acme-challenge/`를 제공하는 임시 HTTP 전용 `nginx.conf`를 쓰고 `mc-iam-manager-nginx`를 기동합니다.
 2. `docker compose -f docker-compose.cert.yaml --env-file .env up`을 실행합니다. Certbot이 `MC_IAM_MANAGER_CERT_EMAIL`로 `MC_IAM_MANAGER_PUBLIC_DOMAIN` 인증서를 발급받으면, 스크립트가 `sudo chown`으로 `container-volume/`의 소유권을 현재 사용자에게 돌려줍니다.
-3. [`conf/mc-iam-manager/0_preset_prod.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_prod.sh)를 실행해 `nginx.template.conf`로부터 HTTPS `nginx.conf`를 생성합니다. 이 단계에는 알려진 이슈 2의 우회 조치가 필요합니다.
+3. [`conf/mc-iam-manager/0_preset_prod.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_prod.sh)를 실행해 `nginx.template.conf`로부터 HTTPS `nginx.conf`를 생성합니다.
 4. nginx를 재시작합니다.
 
 인증서는 cron으로 자동 갱신됩니다. [인증서](Certificates-ko#갱신)를 참고하세요.

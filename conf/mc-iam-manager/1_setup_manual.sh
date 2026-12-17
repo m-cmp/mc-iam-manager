@@ -2,6 +2,11 @@
 
 source ../../.env
 
+# This script runs on the host, where the container-internal MC_IAM_MANAGER_HOST from .env
+# (http://mc-iam-manager:5000) does not resolve. Call the published port instead;
+# set MC_IAM_MANAGER_MANUAL_HOST to use another address.
+MC_IAM_MANAGER_HOST="${MC_IAM_MANAGER_MANUAL_HOST:-http://localhost:${MC_IAM_MANAGER_PORT:-5000}}"
+
 # ---- 출력 규칙 ----
 # 요청 본문, 응답 본문 전체, 비밀번호와 토큰(일부라도)은 출력하지 않는다. 이 스크립트의 출력은 컨테이너 로그에 남는다.
 

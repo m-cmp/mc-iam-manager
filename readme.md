@@ -66,8 +66,6 @@ cd mc-iam-manager
 cp .env.setup .env      # change the default passwords and secrets here
 ```
 
-Before the first start, apply the two `.env` workarounds described in
-[Installation Guide › Before you start](https://github.com/m-cmp/mc-iam-manager/wiki/Installation-Guide#before-you-start).
 Then pick one scenario:
 
 | Scenario | Command | Access |

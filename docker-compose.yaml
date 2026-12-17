@@ -371,6 +371,8 @@ services:
     # restart: unless-stopped
     networks:
       - mc-iam-manager-network
+      # Step 6 (project sync) checks http://mc-infra-manager:1323/tumblebug/readyz
+      - mc-infra-manager-network
     depends_on:
       mc-iam-manager:
         condition: service_started
