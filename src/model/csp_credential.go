@@ -28,6 +28,13 @@ type CspCredentialResponse struct {
 	RegionSource string `json:"regionSource,omitempty"`
 	// Warnings 발급은 됐지만 알릴 내용 (예: 계정 region 미설정으로 기본 리전 사용)
 	Warnings []string `json:"warnings,omitempty"`
+	// AuthMethod 발급에 쓴 방식: OIDC | SAML | SECRET_KEY
+	AuthMethod string `json:"authMethod,omitempty"`
+	// LongLived SECRET_KEY(저장된 장기 자격증명)이면 true. 만료가 없고 expiration 은 zero 값이다
+	LongLived bool `json:"longLived"`
+	// Credential SECRET_KEY 일 때 CSP 고유 자격증명. 키 이름은 cb-tumblebug credential 키와 같다
+	// (예: aws aws_access_key_id·aws_secret_access_key, azure tenantId·clientId·clientSecret·subscriptionId)
+	Credential map[string]string `json:"credential,omitempty"`
 }
 
 // TempCredential 임시 자격 증명 관리 테이블 모델

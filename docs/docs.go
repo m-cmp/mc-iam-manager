@@ -1154,7 +1154,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new CSP IDP configuration\nFor an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).",
+                "description": "Create a new CSP IDP configuration\nSECRET_KEY: config must have the required keys of the account's CSP (see POST /api/workspaces/temporary-credentials); 400 when a key is missing or the gcp service_account_key_json is not a valid key.\nFor an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1323,7 +1323,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update CSP IDP configuration details\nWhen saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.",
+                "description": "Update CSP IDP configuration details\nSECRET_KEY: when config is sent, the same required-key check as create applies (400).\nWhen saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.",
                 "consumes": [
                     "application/json"
                 ],
@@ -13582,7 +13582,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get temporary credentials for CSP\nAWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.\nAWS and Alibaba SAML: 400 invalid_request when ` + "`" + `saml_client_id` + "`" + ` is not set on the CSP role, or when Keycloak confirms that the SAML client (exact clientId match) or its Role mapper does not exist. Keycloak login, lookup or response errors return 500.\nregion: the request ` + "`" + `region` + "`" + ` is used first, otherwise ` + "`" + `account_info.region` + "`" + ` of the CSP account the target CSP role belongs to. The response carries the used ` + "`" + `region` + "`" + ` and ` + "`" + `regionSource` + "`" + ` (request|account|default|none).\nWhen neither is set, the CSP default region (Seoul) is used with regionSource ` + "`" + `default` + "`" + ` and a ` + "`" + `warnings` + "`" + ` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource ` + "`" + `none` + "`" + `). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.",
+                "description": "Get temporary credentials for CSP\nAWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.\nAWS and Alibaba SAML: 400 invalid_request when ` + "`" + `saml_client_id` + "`" + ` is not set on the CSP role, or when Keycloak confirms that the SAML client (exact clientId match) or its Role mapper does not exist. Keycloak login, lookup or response errors return 500.\nregion: the request ` + "`" + `region` + "`" + ` is used first, otherwise ` + "`" + `account_info.region` + "`" + ` of the CSP account the target CSP role belongs to. The response carries the used ` + "`" + `region` + "`" + ` and ` + "`" + `regionSource` + "`" + ` (request|account|default|none).\nWhen neither is set, the CSP default region (Seoul) is used with regionSource ` + "`" + `default` + "`" + ` and a ` + "`" + `warnings` + "`" + ` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource ` + "`" + `none` + "`" + `). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.\nEvery response carries ` + "`" + `authMethod` + "`" + ` (OIDC|SAML|SECRET_KEY) and ` + "`" + `longLived` + "`" + ` (true only for SECRET_KEY: a stored long-lived credential with no expiration).\nSECRET_KEY: ` + "`" + `credential` + "`" + ` holds the stored credential in the CSP's own form; key names match the cb-tumblebug credential keys. Required IdP config keys per CSP: aws·alibaba·tencent·ncp ` + "`" + `access_key_id` + "`" + `, ` + "`" + `secret_access_key` + "`" + ` (also returned as ` + "`" + `accessKeyId` + "`" + `, ` + "`" + `secretAccessKey` + "`" + `); gcp ` + "`" + `service_account_key_json` + "`" + ` (a service account JSON key with client_email, private_key, project_id); azure ` + "`" + `tenant_id` + "`" + `, ` + "`" + `client_id` + "`" + `, ` + "`" + `client_secret` + "`" + `, ` + "`" + `subscription_id` + "`" + `; nhn ` + "`" + `identity_endpoint` + "`" + `, ` + "`" + `username` + "`" + `, ` + "`" + `password` + "`" + `, ` + "`" + `domain_name` + "`" + `, ` + "`" + `tenant_id` + "`" + `; kt·openstack the same with ` + "`" + `project_id` + "`" + ` instead of ` + "`" + `tenant_id` + "`" + `. 400 invalid_request when a required key is missing or malformed. The CSP role's IdP/IAM identifiers are not used for SECRET_KEY.",
                 "consumes": [
                     "application/json"
                 ],
@@ -13595,6 +13595,12 @@ const docTemplate = `{
                 "summary": "Get temporary credentials",
                 "operationId": "mciamGetTemporaryCredentials",
                 "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.CspCredentialResponse"
+                        }
+                    },
                     "400": {
                         "description": "error, errorCode",
                         "schema": {
@@ -14888,6 +14894,85 @@ const docTemplate = `{
                 },
                 "valid": {
                     "type": "boolean"
+                }
+            }
+        },
+        "model.CspCredentialResponse": {
+            "type": "object",
+            "properties": {
+                "accessKeyId": {
+                    "description": "AWS Access Key ID",
+                    "type": "string"
+                },
+                "accessKeySecret": {
+                    "description": "Alibaba STS Access Key Secret",
+                    "type": "string"
+                },
+                "accessToken": {
+                    "description": "GCP OAuth2 Access Token",
+                    "type": "string"
+                },
+                "authMethod": {
+                    "description": "AuthMethod 발급에 쓴 방식: OIDC | SAML | SECRET_KEY",
+                    "type": "string"
+                },
+                "credential": {
+                    "description": "Credential SECRET_KEY 일 때 CSP 고유 자격증명. 키 이름은 cb-tumblebug credential 키와 같다\n(예: aws aws_access_key_id·aws_secret_access_key, azure tenantId·clientId·clientSecret·subscriptionId)",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "cspType": {
+                    "description": "e.g., \"aws\", \"gcp\"",
+                    "type": "string"
+                },
+                "expiration": {
+                    "description": "Expiration time",
+                    "type": "string"
+                },
+                "longLived": {
+                    "description": "LongLived SECRET_KEY(저장된 장기 자격증명)이면 true. 만료가 없고 expiration 은 zero 값이다",
+                    "type": "boolean"
+                },
+                "region": {
+                    "description": "Optional: AWS/Alibaba Region",
+                    "type": "string"
+                },
+                "regionSource": {
+                    "description": "RegionSource region 출처: request(요청) | account(CSP 계정 account_info.region) | default(CSP 기본 리전, 서울) | none(기본 리전이 없는 CSP — region 비움)",
+                    "type": "string"
+                },
+                "secretAccessKey": {
+                    "description": "AWS Secret Access Key",
+                    "type": "string"
+                },
+                "securityToken": {
+                    "description": "Alibaba STS Security Token",
+                    "type": "string"
+                },
+                "sessionToken": {
+                    "description": "AWS Session Token",
+                    "type": "string"
+                },
+                "tokenType": {
+                    "description": "GCP Token Type (Bearer)",
+                    "type": "string"
+                },
+                "usedRole": {
+                    "description": "UsedRole 발급에 사용한 워크스페이스 역할과 출처 (직접 배정 우선, 없으면 그룹 역할)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.UsedWorkspaceRole"
+                        }
+                    ]
+                },
+                "warnings": {
+                    "description": "Warnings 발급은 됐지만 알릴 내용 (예: 계정 region 미설정으로 기본 리전 사용)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

@@ -34,7 +34,7 @@ Key sources: [src/service/csp_credential_service.go](https://github.com/m-cmp/mc
 | `tenant_id`, `client_id` | Azure OIDC federated credential |
 | `secret_id`, `secret_key` | Not used. Tencent OIDC and SAML call STS without a signature (`Authorization: SKIP`), so no long-term API key is needed. Values in an existing config are ignored |
 | `profile_id` | IBM trusted profile |
-| `access_key_id`, `secret_access_key` | `SECRET_KEY` method |
+| `access_key_id`, `secret_access_key` and the other keys in [SECRET_KEY](#secret_key) | `SECRET_KEY` method (required keys depend on the CSP) |
 | `oidc_provider_arn`, `saml_provider_arn`, `issuer_url`, `metadata_url`, ... | Descriptive / test helpers |
 | `sts_endpoint` | Kept for reference. Not used for the address that is called (see [Endpoints](#endpoints)) |
 
@@ -53,6 +53,28 @@ From the dispatcher `GetTemporaryCredentials` in [src/service/csp_credential_ser
 | NCP, NHN, KT, OpenStack | — | — | yes | no | — | static keys |
 
 When the CSP role has no linked `CspIdpConfig`, AWS, GCP and Alibaba default to OIDC; others then fail with `unsupported auth method`.
+
+## SECRET_KEY
+
+`SECRET_KEY` returns a long-lived credential stored in the IdP config instead of calling an STS. The CSP role's IdP and IAM identifiers are not used.
+
+| CSP | Required `config` keys | Response `credential` keys |
+|---|---|---|
+| aws | `access_key_id`, `secret_access_key` | `aws_access_key_id`, `aws_secret_access_key` |
+| alibaba | `access_key_id`, `secret_access_key` | `AccessKeyId`, `AccessKeySecret` |
+| tencent | `access_key_id`, `secret_access_key` | `SecretId`, `SecretKey` |
+| ncp | `access_key_id`, `secret_access_key` | `ncloud_access_key`, `ncloud_secret_key` |
+| gcp | `service_account_key_json` (service account JSON key with `client_email`, `private_key`, `project_id`) | `client_id`, `client_email`, `private_key_id`, `private_key`, `project_id` |
+| azure | `tenant_id`, `client_id`, `client_secret`, `subscription_id` | `tenantId`, `clientId`, `clientSecret`, `subscriptionId` |
+| nhn | `identity_endpoint`, `username`, `password`, `domain_name`, `tenant_id` | `IdentityEndpoint`, `Username`, `Password`, `DomainName`, `TenantId` |
+| kt, openstack | `identity_endpoint`, `username`, `password`, `domain_name`, `project_id` | `IdentityEndpoint`, `Username`, `Password`, `DomainName`, `ProjectID` |
+| ibm | `access_key_id`, `secret_access_key` | none (only `accessKeyId`, `secretAccessKey`) |
+
+- The `credential` key names match the cb-tumblebug credential keys, so the values can be used as they are to register a connection.
+- Key-pair CSPs (aws, alibaba, tencent, ncp, ibm) also fill `accessKeyId` and `secretAccessKey` as before.
+- The same required keys are checked when an IdP config is created or its `config` is updated (400), in the CSP account readiness and validation, and when issuing (400 `invalid_request`).
+- Every temporary credential response has `authMethod` (`OIDC`, `SAML` or `SECRET_KEY`) and `longLived` (`true` only for `SECRET_KEY`; `expiration` is then the zero time).
+- Stored values are not encrypted.
 
 ## Temporary Credential Issuance
 
@@ -82,7 +104,7 @@ sequenceDiagram
         KC-->>IAM: SAML assertion, wrapped as SAMLResponse
         IAM->>STS: AssumeRoleWithSAML
     else SECRET_KEY
-        IAM->>DB: access_key_id and secret_access_key from CspIdpConfig
+        IAM->>DB: the CSP's SECRET_KEY keys from CspIdpConfig
     end
     STS-->>IAM: temporary credentials
     IAM-->>C: CspCredentialResponse

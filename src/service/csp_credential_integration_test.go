@@ -390,3 +390,38 @@ func TestIntegrationCred_IBM_OIDC(t *testing.T) {
 	assert.Equal(t, "ibm", cred.CspType)
 	t.Logf("IBM OIDC cred: TokenType=%s Expiration=%s (CspRole id=%d)", cred.TokenType, cred.Expiration, cspRole.ID)
 }
+
+// ── SECRET_KEY ────────────────────────────────────────────────────────────────
+
+// integrationSecretKey DB 에서 cspType 의 SECRET_KEY CspRole 을 찾아 저장된 Config 로 응답을 만든다 (없으면 skip).
+// 응답에는 CSP 고유 credential(키 이름은 cb-tumblebug credential 키)과 authMethod 판단용 값이 들어 있어야 한다
+func integrationSecretKey(t *testing.T, cspType string) *model.CspCredentialResponse {
+	t.Helper()
+	skipIfNotIntegration(t)
+	db := initGormDB(t)
+	cspRole := findCspRole(t, db, cspType, model.AuthMethodSecretKey)
+	cred, err := getSecretKeyCredentials(cspType, cspRole.CspIdpConfig, "")
+	require.NoError(t, err, "SECRET_KEY Config(CspRole id=%d) 가 %s 형식이 아님", cspRole.ID, cspType)
+	assert.Equal(t, cspType, cred.CspType)
+	for _, k := range secretKeyRequiredConfigKeys(cspType) {
+		assert.NotEmpty(t, cspRole.CspIdpConfig.Config[k], k)
+	}
+	assert.NotEmpty(t, cred.Credential)
+	t.Logf("%s SECRET_KEY credential keys=%d (CspRole id=%d)", cspType, len(cred.Credential), cspRole.ID)
+	return cred
+}
+
+// TestIntegrationCred_AWS_SecretKey 저장된 키로 실제 GetCallerIdentity 까지 확인
+func TestIntegrationCred_AWS_SecretKey(t *testing.T) {
+	cred := integrationSecretKey(t, "aws")
+	detail, err := NewAwsCredentialService().CheckCallerIdentity(context.Background(), cred.AccessKeyId, cred.SecretAccessKey, "ap-northeast-2")
+	require.NoError(t, err, "AWS GetCallerIdentity 실패")
+	t.Logf("AWS SECRET_KEY: %s", detail)
+}
+
+func TestIntegrationCred_Alibaba_SecretKey(t *testing.T) { integrationSecretKey(t, "alibaba") }
+func TestIntegrationCred_Tencent_SecretKey(t *testing.T) { integrationSecretKey(t, "tencent") }
+func TestIntegrationCred_NCP_SecretKey(t *testing.T)     { integrationSecretKey(t, "ncp") }
+func TestIntegrationCred_NHN_SecretKey(t *testing.T)     { integrationSecretKey(t, "nhn") }
+func TestIntegrationCred_GCP_SecretKey(t *testing.T)     { integrationSecretKey(t, "gcp") }
+func TestIntegrationCred_Azure_SecretKey(t *testing.T)   { integrationSecretKey(t, "azure") }

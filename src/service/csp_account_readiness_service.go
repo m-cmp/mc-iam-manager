@@ -99,7 +99,7 @@ type ReadinessOptions struct {
 // idpConfigRequiredKeys CSP·인증방식별 IdP Config 필수 config 키 (가이드 8-2)
 func idpConfigRequiredKeys(cspType string, method model.AuthMethodType) []string {
 	if method == model.AuthMethodSecretKey {
-		return []string{"access_key_id", "secret_access_key"}
+		return secretKeyRequiredConfigKeys(cspType)
 	}
 	if method != model.AuthMethodOIDC {
 		return nil
@@ -489,7 +489,7 @@ func evaluateCspRole(role *model.CspRole, account *model.CspAccount) model.CspRo
 	} else {
 		switch account.CspType {
 		case "alibaba", "tencent", "azure":
-			// 이 CSP 들은 발급 시 연결된 IdP Config 의 config 키를 읽는다 (가이드 8-2)
+			// 이 CSP 들은 발급 인증방식을 연결된 IdP Config 에서 정한다(연결이 없을 때의 기본값 없음, aws·gcp·alibaba 만 OIDC 기본값)
 			problems = append(problems, "cspIdpConfigId 미연결")
 		}
 	}
