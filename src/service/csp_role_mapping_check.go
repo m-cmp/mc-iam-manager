@@ -9,7 +9,8 @@ import (
 )
 
 // ValidateCspRoleForMapping 역할 Master(csp Sub) ↔ CspRole 매핑 전에 대상 CspRole 이 발급에 쓸 수 있는 상태인지 검사한다.
-// 소속 IdP Config 가 있고, 매핑 인증 방식·CSP 타입이 그 Config 와 같고, idp/iam identifier 가 채워져 있어야 한다.
+// 소속 IdP Config 가 있고, 매핑 인증 방식·CSP 타입이 그 Config 와 같고, idp/iam identifier 가 채워져 있어야 한다
+// (SECRET_KEY 는 identifier 를 쓰지 않아 검사하지 않는다).
 func (s *CspRoleService) ValidateCspRoleForMapping(cspRoleID uint, authMethod constants.AuthMethod, cspType string) error {
 	role, err := s.cspRoleRepo.GetRoleByID(cspRoleID)
 	if err != nil {
@@ -38,11 +39,14 @@ func validateCspRoleForMapping(role *model.CspRole, cfg *model.CspIdpConfig, aut
 	if cspType != "" && role.CspType != cspType {
 		problems = append(problems, fmt.Sprintf("cspType %s does not match CSP role cspType %s", cspType, role.CspType))
 	}
-	if role.IdpIdentifier == "" {
-		problems = append(problems, "idp_identifier is empty")
-	}
-	if role.IamIdentifier == "" {
-		problems = append(problems, "iam_identifier is empty")
+	// SECRET_KEY 는 IdP Config 에 저장된 키를 돌려줄 뿐 두 identifier 를 쓰지 않으므로 비어 있어도 된다 (발급과 같은 규칙)
+	if authMethod != constants.AuthMethodSecretKey {
+		if role.IdpIdentifier == "" {
+			problems = append(problems, "idp_identifier is empty")
+		}
+		if role.IamIdentifier == "" {
+			problems = append(problems, "iam_identifier is empty")
+		}
 	}
 	if len(problems) > 0 {
 		return cspRoleRequestErrorf("CSP role %d (%s) cannot be mapped: %s", role.ID, role.Name, strings.Join(problems, "; "))

@@ -826,3 +826,29 @@ func TestReadiness_SamlIssueSettings(t *testing.T) {
 		assert.Contains(t, rr.Detail, "관리용 SAML 클라이언트")
 	})
 }
+
+// SECRET_KEY CspRole 은 identifier 가 비어도 ⑤ 에서 문제로 보지 않는다. 같은 계정의 OIDC Role 은 그대로 identifier 를 요구한다
+func TestReadiness_SecretKeyRoleWithoutIdentifiers(t *testing.T) {
+	f := newRdFixture()
+	f.account.CspType = "ncp"
+	f.account.AccountInfo = map[string]string{}
+	sk := &model.CspIdpConfig{ID: 11, Name: "ncp-sk", CspAccountID: 1, AuthMethod: model.AuthMethodSecretKey, IsActive: true,
+		Config: map[string]string{"access_key_id": "AK", "secret_access_key": "SK"}}
+	oidc := &model.CspIdpConfig{ID: 12, Name: "ncp-oidc", CspAccountID: 1, AuthMethod: model.AuthMethodOIDC, IsActive: true}
+	f.configs.configs = []*model.CspIdpConfig{sk, oidc}
+	f.roles.roles = []*model.CspRole{
+		{ID: 200, Name: "mciam-ncp-secret", CspType: "ncp", Status: "created", CspAccountID: uintP(1), CspIdpConfigID: uintP(11), CspIdpConfig: sk},
+		{ID: 201, Name: "mciam-ncp-oidc", CspType: "ncp", Status: "created", CspAccountID: uintP(1), CspIdpConfigID: uintP(12), CspIdpConfig: oidc},
+	}
+	resp, err := f.svc.GetReadiness(context.Background(), 1, adminIssue)
+	require.NoError(t, err)
+	byID := map[uint]model.CspRoleReadiness{}
+	for _, rr := range resp.CspRoles {
+		byID[rr.CspRoleID] = rr
+	}
+	assert.Equal(t, model.ReadinessOK, byID[200].Status, "%s", byID[200].Detail)
+	assert.NotContains(t, byID[200].Detail, "Identifier")
+	assert.Equal(t, model.ReadinessFailed, byID[201].Status)
+	assert.Contains(t, byID[201].Detail, "IAM Identifier 비어 있음")
+	assert.Contains(t, byID[201].Detail, "IDP Identifier 비어 있음")
+}

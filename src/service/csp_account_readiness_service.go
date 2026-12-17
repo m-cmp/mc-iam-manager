@@ -467,14 +467,17 @@ func evaluateCspRole(role *model.CspRole, account *model.CspAccount) model.CspRo
 	if role.Status != "created" {
 		problems = append(problems, fmt.Sprintf("status=%q (created 아님)", role.Status))
 	}
-	if strings.TrimSpace(role.IamIdentifier) == "" {
-		problems = append(problems, "IAM Identifier 비어 있음")
-	}
-	switch idp := strings.TrimSpace(role.IdpIdentifier); {
-	case idp == "":
-		problems = append(problems, "IDP Identifier 비어 있음")
-	case strings.Contains(idp, "notyet"):
-		problems = append(problems, "IDP Identifier 에 미설정 값(notyet) 포함 — 서버 환경변수 확인 후 Role 재등록")
+	// SECRET_KEY 는 저장된 키를 돌려줄 뿐 identifier 를 쓰지 않는다 (발급·매핑과 같은 규칙)
+	if method != model.AuthMethodSecretKey {
+		if strings.TrimSpace(role.IamIdentifier) == "" {
+			problems = append(problems, "IAM Identifier 비어 있음")
+		}
+		switch idp := strings.TrimSpace(role.IdpIdentifier); {
+		case idp == "":
+			problems = append(problems, "IDP Identifier 비어 있음")
+		case strings.Contains(idp, "notyet"):
+			problems = append(problems, "IDP Identifier 에 미설정 값(notyet) 포함 — 서버 환경변수 확인 후 Role 재등록")
+		}
 	}
 	if role.CspIdpConfigID != nil {
 		cfg := role.CspIdpConfig
