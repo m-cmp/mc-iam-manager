@@ -72,6 +72,9 @@ func (s *CspIdpConfigService) CreateCspIdpConfig(req *model.CreateCspIdpConfigRe
 	}
 
 	idpConfig.CspAccount = account
+	if err := validateSecretKeyConfigForSave(idpConfig); err != nil {
+		return nil, err
+	}
 	if err := s.validateSamlClients(idpConfig); err != nil {
 		return nil, err
 	}
@@ -143,6 +146,9 @@ func (s *CspIdpConfigService) UpdateCspIdpConfig(id uint, req *model.UpdateCspId
 
 	// config 는 통째로 바뀌므로 병합한 결과가 아니라 저장할 값 전체를 확인한다
 	if req.Config != nil {
+		if err := validateSecretKeyConfigForSave(idpConfig); err != nil {
+			return nil, err
+		}
 		if err := s.validateSamlClients(idpConfig); err != nil {
 			return nil, err
 		}
@@ -681,4 +687,15 @@ func (s *CspIdpConfigService) BulkHealthCheck(filter *model.BulkHealthCheckReque
 		FailedCount:    failedCount,
 		Results:        results,
 	}, nil
+}
+
+// validateSecretKeyConfigForSave SECRET_KEY Config 저장 전에 CSP 별 필수 키를 확인한다 (발급·readiness 와 같은 정의, 400)
+func validateSecretKeyConfigForSave(cfg *model.CspIdpConfig) error {
+	if cfg == nil || cfg.AuthMethod != model.AuthMethodSecretKey || cfg.CspAccount == nil {
+		return nil
+	}
+	if err := validateSecretKeyConfig(cfg.CspAccount.CspType, cfg.Config); err != nil {
+		return idpConfigRequestErrorf("%s", strings.TrimPrefix(err.Error(), ErrSecretKeyConfigInvalid.Error()+": "))
+	}
+	return nil
 }

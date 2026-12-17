@@ -108,7 +108,13 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 	var usedRole *model.EffectiveWorkspaceRole
 	// 발급에 사용한 region 과 출처를 응답에 싣는다 (IAM-BUG-065, 대상 CspRole 확인 후 결정)
 	var usedRegion *CspRegion
+	// 발급에 쓴 인증 방식을 응답에 싣는다 (OIDC|SAML|SECRET_KEY, SECRET_KEY 이면 longLived)
+	var usedAuthMethod model.AuthMethodType
 	defer func() {
+		if resp != nil && usedAuthMethod != "" {
+			resp.AuthMethod = string(usedAuthMethod)
+			resp.LongLived = usedAuthMethod == model.AuthMethodSecretKey
+		}
 		if resp != nil && usedRole != nil {
 			resp.UsedRole = usedRole.ToUsedRole()
 		}
@@ -189,27 +195,12 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 	region := regionInfo.CallRegion
 	log.Printf("[CSP_CREDENTIAL] Region: %q (source: %s, call: %q)", regionInfo.Region, regionInfo.Source, region)
 
-	// 3. IDP ARN 가져오기
 	if targetCspRole == nil {
 		log.Printf("[CSP_CREDENTIAL] Error: CSP role information is nil")
 		return nil, fmt.Errorf("CSP 역할 정보가 없습니다")
 	}
-	idpArn := targetCspRole.IdpIdentifier
-	if idpArn == "" {
-		log.Printf("[CSP_CREDENTIAL] Error: IDP ARN is empty")
-		return nil, fmt.Errorf("IDP ARN이 설정되지 않았습니다")
-	}
-	log.Printf("[CSP_CREDENTIAL] IDP ARN: %s", idpArn)
 
-	// 4. Role ARN 가져오기
-	roleArn := targetCspRole.IamIdentifier
-	if roleArn == "" {
-		log.Printf("[CSP_CREDENTIAL] Error: Role ARN is empty")
-		return nil, fmt.Errorf("Role ARN이 설정되지 않았습니다")
-	}
-	log.Printf("[CSP_CREDENTIAL] Role ARN: %s", roleArn)
-
-	// 5. Determine auth method from CspIdpConfig (with backward-compat defaults)
+	// 3. Determine auth method from CspIdpConfig (with backward-compat defaults)
 	authMethod := model.AuthMethodType("")
 	if targetCspRole.CspIdpConfig != nil {
 		authMethod = targetCspRole.CspIdpConfig.AuthMethod
@@ -220,7 +211,24 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 			authMethod = model.AuthMethodOIDC
 		}
 	}
+	usedAuthMethod = authMethod
 	log.Printf("[CSP_CREDENTIAL] Auth method resolved: cspType=%s, authMethod=%s", cspType, authMethod)
+
+	// 4. IDP ARN·Role ARN — SECRET_KEY 는 저장된 키를 돌려줄 뿐 두 값을 쓰지 않아 확인하지 않는다
+	idpArn := targetCspRole.IdpIdentifier
+	roleArn := targetCspRole.IamIdentifier
+	if authMethod != model.AuthMethodSecretKey {
+		if idpArn == "" {
+			log.Printf("[CSP_CREDENTIAL] Error: IDP ARN is empty")
+			return nil, fmt.Errorf("IDP ARN이 설정되지 않았습니다")
+		}
+		log.Printf("[CSP_CREDENTIAL] IDP ARN: %s", idpArn)
+		if roleArn == "" {
+			log.Printf("[CSP_CREDENTIAL] Error: Role ARN is empty")
+			return nil, fmt.Errorf("Role ARN이 설정되지 않았습니다")
+		}
+		log.Printf("[CSP_CREDENTIAL] Role ARN: %s", roleArn)
+	}
 
 	// 6. Dispatch by (cspType, authMethod)
 	switch cspType {
@@ -495,24 +503,6 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 		log.Printf("[CSP_CREDENTIAL] Error: Unsupported CSP type: %s", cspType)
 		return nil, ErrUnsupportedCspType
 	}
-}
-
-// getSecretKeyCredentials SECRET_KEY 방식: CspIdpConfig에 저장된 키를 직접 반환
-func getSecretKeyCredentials(cspType string, idpConfig *model.CspIdpConfig, region string) (*model.CspCredentialResponse, error) {
-	if idpConfig == nil {
-		return nil, fmt.Errorf("IDP config is not set for SECRET_KEY authentication")
-	}
-	accessKeyID := idpConfig.GetAccessKeyID()
-	secretAccessKey := idpConfig.GetSecretAccessKey()
-	if accessKeyID == "" || secretAccessKey == "" {
-		return nil, fmt.Errorf("access_key_id or secret_access_key is not configured in IDP config")
-	}
-	return &model.CspCredentialResponse{
-		CspType:         cspType,
-		AccessKeyId:     accessKeyID,
-		SecretAccessKey: secretAccessKey,
-		Region:          region,
-	}, nil
 }
 
 // GetUserWorkspaceRoles 사용자의 워크스페이스 역할 목록 조회
