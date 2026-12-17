@@ -51,15 +51,15 @@ frameworks:
 
   # MC-Infra-Manager - Multi-Cloud Infrastructure Management
   - name: mc-infra-manager
-    version: "0.13.2"
+    version: "0.14.1"
     repository: https://github.com/cloud-barista/cb-tumblebug
-    swagger: https://raw.githubusercontent.com/cloud-barista/cb-tumblebug/v0.13.2/src/interface/rest/docs/swagger.yaml
+    swagger: https://raw.githubusercontent.com/cloud-barista/cb-tumblebug/v0.14.1/src/interface/rest/docs/swagger.yaml
 
   # MC-Infra-Connector - Cloud Infrastructure Connection
   - name: mc-infra-connector
-    version: "0.13.2"
+    version: "0.14.1"
     repository: https://github.com/cloud-barista/cb-spider
-    swagger: https://raw.githubusercontent.com/cloud-barista/cb-spider/v0.13.2/api/swagger.yaml
+    swagger: https://raw.githubusercontent.com/cloud-barista/cb-spider/v0.14.1/api/swagger.yaml
 
   # MC-Data-Manager - Data Management
   # Note: No releases found - using main branch
