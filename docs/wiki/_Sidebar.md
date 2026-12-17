@@ -25,6 +25,10 @@
 - [Operations](Operations)
 - [CSP 임시자격증명 설정·발급 절차 (KO)](CSP-Temporary-Credential-Guide-ko)
 - [AWS SAML 구성 절차 (KO)](CSP-AWS-SAML-Guide-ko)
+- CSP·인증방식별 설정 (KO)
+  - [AWS OIDC](CSP-Setup-AWS-OIDC-ko) · [AWS SAML](CSP-Setup-AWS-SAML-ko)
+  - [Alibaba OIDC](CSP-Setup-Alibaba-OIDC-ko) · [Alibaba SAML](CSP-Setup-Alibaba-SAML-ko)
+  - [Tencent OIDC](CSP-Setup-Tencent-OIDC-ko)
 - [Troubleshooting](Troubleshooting) ([KO](Troubleshooting-ko))
 
 **Development**
