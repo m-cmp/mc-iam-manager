@@ -17,9 +17,12 @@ var ErrSecretKeyConfigInvalid = errors.New("invalid SECRET_KEY config")
 //   - configKeys: IdP Config.config 에 저장하는 키(snake_case)와 응답 credential 의 키 이름.
 //     응답 키 이름은 cb-tumblebug credential 키와 같아, 받은 값을 그대로 연결 등록에 쓸 수 있다.
 //   - keyPair: 키 한 쌍으로 된 CSP. 하위 호환을 위해 accessKeyId·secretAccessKey 도 계속 채운다.
+//   - saveBlocked: 비어 있지 않으면 이 CSP 의 SECRET_KEY Config 를 새로 저장하지 못한다(생성, config 수정 → 400).
+//     값은 오류 메시지에 붙는 안내다. 이미 저장된 Config 의 발급·readiness 는 configKeys 정의대로 그대로 동작한다.
 type secretKeySpec struct {
-	configKeys []secretKeyField
-	keyPair    bool
+	configKeys  []secretKeyField
+	keyPair     bool
+	saveBlocked string
 }
 
 type secretKeyField struct {
@@ -45,7 +48,10 @@ var openStackFields = func(scopeConfig, scopeResponse string) []secretKeyField {
 }
 
 var secretKeySpecs = map[string]secretKeySpec{
-	"aws":     {configKeys: keyPairFields("aws_access_key_id", "aws_secret_access_key"), keyPair: true},
+	// aws SECRET_KEY 는 사용자 결정으로 막음(2026-12-17): aws 는 OIDC·SAML 로 임시자격증명을 받는다.
+	// 다시 쓰려면 아래 saveBlocked 를 빈 문자열로 바꾼다(키 정의는 그대로 두었다).
+	"aws": {configKeys: keyPairFields("aws_access_key_id", "aws_secret_access_key"), keyPair: true,
+		saveBlocked: "aws does not use SECRET_KEY; use an OIDC or SAML IdP config for aws"},
 	"alibaba": {configKeys: keyPairFields("AccessKeyId", "AccessKeySecret"), keyPair: true},
 	"tencent": {configKeys: keyPairFields("SecretId", "SecretKey"), keyPair: true},
 	"ncp":     {configKeys: keyPairFields("ncloud_access_key", "ncloud_secret_key"), keyPair: true},
@@ -106,6 +112,11 @@ func parseGcpServiceAccountKey(raw string) (map[string]string, error) {
 		return nil, fmt.Errorf("%w: %s is missing %s", ErrSecretKeyConfigInvalid, gcpServiceAccountKeyJSON, strings.Join(missing, ", "))
 	}
 	return out, nil
+}
+
+// secretKeySaveBlocked SECRET_KEY Config 를 저장하지 못하게 한 CSP 면 그 안내를 돌려준다 (secretKeySpecs 의 saveBlocked)
+func secretKeySaveBlocked(cspType string) string {
+	return secretKeySpecFor(cspType).saveBlocked
 }
 
 // validateSecretKeyConfig SECRET_KEY Config 에 CSP 별 필수 키가 모두 있는지(gcp 는 JSON 내용까지) 확인한다

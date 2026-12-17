@@ -689,10 +689,14 @@ func (s *CspIdpConfigService) BulkHealthCheck(filter *model.BulkHealthCheckReque
 	}, nil
 }
 
-// validateSecretKeyConfigForSave SECRET_KEY Config 저장 전에 CSP 별 필수 키를 확인한다 (발급·readiness 와 같은 정의, 400)
+// validateSecretKeyConfigForSave SECRET_KEY Config 저장 전에 저장을 막은 CSP 인지, CSP 별 필수 키가 있는지 확인한다
+// (발급·readiness 와 같은 정의, 400)
 func validateSecretKeyConfigForSave(cfg *model.CspIdpConfig) error {
 	if cfg == nil || cfg.AuthMethod != model.AuthMethodSecretKey || cfg.CspAccount == nil {
 		return nil
+	}
+	if reason := secretKeySaveBlocked(cfg.CspAccount.CspType); reason != "" {
+		return idpConfigRequestErrorf("%s", reason)
 	}
 	if err := validateSecretKeyConfig(cfg.CspAccount.CspType, cfg.Config); err != nil {
 		return idpConfigRequestErrorf("%s", strings.TrimPrefix(err.Error(), ErrSecretKeyConfigInvalid.Error()+": "))

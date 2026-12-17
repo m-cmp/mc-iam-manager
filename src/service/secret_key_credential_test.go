@@ -183,6 +183,7 @@ func TestIdpConfigSave_SecretKeyValidation(t *testing.T) {
 	svc := newIdpService(db)
 	gcp := createCspAccount(t, db, "gcp-acc", "gcp")
 	aws := createCspAccount(t, db, "aws-acc", "aws")
+	ali := createCspAccount(t, db, "ali-acc", "alibaba")
 
 	_, err := svc.CreateCspIdpConfig(&model.CreateCspIdpConfigRequest{Name: "g1", CspAccountID: gcp.ID, AuthMethod: model.AuthMethodSecretKey,
 		Config: map[string]string{"access_key_id": "AK", "secret_access_key": "SK"}})
@@ -199,7 +200,7 @@ func TestIdpConfigSave_SecretKeyValidation(t *testing.T) {
 	_, err = svc.UpdateCspIdpConfig(g.ID, &model.UpdateCspIdpConfigRequest{Description: "설명만"})
 	assert.NoError(t, err, "config 를 바꾸지 않으면 검사하지 않는다")
 
-	_, err = svc.CreateCspIdpConfig(&model.CreateCspIdpConfigRequest{Name: "a1", CspAccountID: aws.ID, AuthMethod: model.AuthMethodSecretKey,
+	_, err = svc.CreateCspIdpConfig(&model.CreateCspIdpConfigRequest{Name: "a1", CspAccountID: ali.ID, AuthMethod: model.AuthMethodSecretKey,
 		Config: map[string]string{"access_key_id": "AK", "secret_access_key": "SK"}})
 	assert.NoError(t, err, "기존 키 쌍 CSP 형식은 그대로 저장된다")
 
@@ -221,4 +222,60 @@ func TestValidateGenericRole_SecretKeyPerCsp(t *testing.T) {
 	assert.Contains(t, r.Error, "service_account_key_json")
 	assert.True(t, check("gcp", map[string]string{gcpServiceAccountKeyJSON: gcpKeyJSON(t)}).Valid)
 	assert.True(t, check("azure", map[string]string{"tenant_id": "t", "client_id": "c", "client_secret": "s", "subscription_id": "sub"}).Valid)
+}
+
+// aws SECRET_KEY 는 저장하지 못한다(생성·config 수정 400). 다른 CSP 의 SECRET_KEY, aws OIDC·SAML 은 그대로
+func TestIdpConfigSave_AwsSecretKeyBlocked(t *testing.T) {
+	db := setupIdpServiceTestDB(t)
+	svc := newIdpService(db)
+	aws := createCspAccount(t, db, "aws-acc", "aws")
+	keys := map[string]string{"access_key_id": "AK", "secret_access_key": "SK"}
+
+	_, err := svc.CreateCspIdpConfig(&model.CreateCspIdpConfigRequest{Name: "aws-sk", CspAccountID: aws.ID, AuthMethod: model.AuthMethodSecretKey, Config: keys})
+	require.Error(t, err)
+	assert.True(t, IsIdpConfigRequestError(err), "400 으로 매핑되는 요청 오류: %v", err)
+	assert.Contains(t, err.Error(), "use an OIDC or SAML IdP config for aws")
+	var n int64
+	require.NoError(t, db.Model(&model.CspIdpConfig{}).Where("name = ?", "aws-sk").Count(&n).Error)
+	assert.Zero(t, n, "저장되지 않는다")
+
+	_, err = svc.CreateCspIdpConfig(&model.CreateCspIdpConfigRequest{Name: "aws-sk-empty", CspAccountID: aws.ID, AuthMethod: model.AuthMethodSecretKey, Config: map[string]string{}})
+	assert.Contains(t, fmt.Sprint(err), "use an OIDC or SAML", "키가 없어도 막힌 CSP 안내가 먼저 나온다")
+
+	// 이미 저장돼 있던 aws SECRET_KEY Config (차단 전 데이터)
+	old := &model.CspIdpConfig{Name: "aws-sk-old", CspAccountID: aws.ID, AuthMethod: model.AuthMethodSecretKey, Config: keys, IsActive: true}
+	require.NoError(t, db.Create(old).Error)
+	_, err = svc.UpdateCspIdpConfig(old.ID, &model.UpdateCspIdpConfigRequest{Config: map[string]string{"access_key_id": "AK2", "secret_access_key": "SK2"}})
+	require.Error(t, err)
+	assert.True(t, IsIdpConfigRequestError(err), "%v", err)
+	var stored model.CspIdpConfig
+	require.NoError(t, db.First(&stored, old.ID).Error)
+	assert.Equal(t, "AK", stored.Config["access_key_id"], "막히면 config 는 바뀌지 않는다")
+	inactive := false
+	_, err = svc.UpdateCspIdpConfig(old.ID, &model.UpdateCspIdpConfigRequest{Description: "정리 예정", IsActive: &inactive})
+	assert.NoError(t, err, "config 를 바꾸지 않는 수정(비활성화·설명)은 된다")
+	// 이미 저장된 Config 의 발급은 이번 변경과 무관하게 키 정의대로 동작한다
+	cred, err := getSecretKeyCredentials("aws", &stored, "ap-northeast-2")
+	require.NoError(t, err)
+	assert.Equal(t, "AK", cred.Credential["aws_access_key_id"])
+	assert.Equal(t, []string{"access_key_id", "secret_access_key"}, secretKeyRequiredConfigKeys("aws"), "readiness 의 키 정의도 그대로")
+
+	for _, tc := range []struct {
+		csp string
+		cfg map[string]string
+	}{
+		{"alibaba", keys}, {"tencent", keys}, {"ncp", keys},
+		{"azure", map[string]string{"tenant_id": "t", "client_id": "c", "client_secret": "s", "subscription_id": "sub"}},
+		{"nhn", map[string]string{"identity_endpoint": "e", "username": "u", "password": "p", "domain_name": "d", "tenant_id": "t"}},
+		{"gcp", map[string]string{gcpServiceAccountKeyJSON: gcpKeyJSON(t)}},
+	} {
+		acc := createCspAccount(t, db, tc.csp+"-acc", tc.csp)
+		_, err := svc.CreateCspIdpConfig(&model.CreateCspIdpConfigRequest{Name: tc.csp + "-sk", CspAccountID: acc.ID, AuthMethod: model.AuthMethodSecretKey, Config: tc.cfg})
+		assert.NoError(t, err, "%s SECRET_KEY 는 그대로 저장된다", tc.csp)
+	}
+
+	_, err = svc.CreateCspIdpConfig(&model.CreateCspIdpConfigRequest{Name: "aws-oidc", CspAccountID: aws.ID, AuthMethod: model.AuthMethodOIDC, Config: map[string]string{"role_arn": "x"}})
+	assert.NoError(t, err, "aws OIDC 는 영향 없음")
+	_, err = svc.CreateCspIdpConfig(&model.CreateCspIdpConfigRequest{Name: "aws-saml", CspAccountID: aws.ID, AuthMethod: model.AuthMethodSAML, Config: map[string]string{"saml_provider_arn": "arn:aws:iam::123456789012:saml-provider/p"}})
+	assert.NoError(t, err, "aws SAML 은 영향 없음")
 }
