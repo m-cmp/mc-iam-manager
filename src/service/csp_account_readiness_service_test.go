@@ -435,7 +435,7 @@ func TestReadiness_AlibabaRequiresConfigLink(t *testing.T) {
 func TestIdpConfigRequiredKeys(t *testing.T) {
 	assert.Equal(t, []string{"role_arn"}, idpConfigRequiredKeys("aws", model.AuthMethodOIDC))
 	assert.Equal(t, []string{"tenant_id", "client_id"}, idpConfigRequiredKeys("azure", model.AuthMethodOIDC))
-	assert.Equal(t, []string{"secret_id", "secret_key"}, idpConfigRequiredKeys("tencent", model.AuthMethodOIDC))
+	assert.Empty(t, idpConfigRequiredKeys("tencent", model.AuthMethodOIDC), "Tencent STS 는 SKIP 이라 장기 키가 필요 없다")
 	assert.Equal(t, []string{"access_key_id", "secret_access_key"}, idpConfigRequiredKeys("ncp", model.AuthMethodSecretKey))
 	assert.Nil(t, idpConfigRequiredKeys("aws", model.AuthMethodSAML))
 	assert.Nil(t, idpConfigRequiredKeys("gcp", model.AuthMethodOIDC))

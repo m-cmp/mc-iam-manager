@@ -2,9 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,8 +18,6 @@ import (
 type TencentCredentialService interface {
 	AssumeRoleWithSAML(
 		ctx context.Context,
-		secretID string,
-		secretKey string,
 		roleArn string,
 		principalArn string,
 		samlAssertion string,
@@ -30,8 +25,6 @@ type TencentCredentialService interface {
 	) (*model.CspCredentialResponse, error)
 	AssumeRoleWithWebIdentity(
 		ctx context.Context,
-		secretID string,
-		secretKey string,
 		roleArn string,
 		providerId string,
 		webIdentityToken string,
@@ -81,27 +74,25 @@ type tencentErrorResponse struct {
 }
 
 const (
-	tencentStsEndpoint = "https://sts.tencentcloudapi.com/"
-	tencentStsVersion  = "2018-08-13"
-	tencentStsService  = "sts"
-	tencentStsHost     = "sts.tencentcloudapi.com"
+	tencentStsVersion = "2018-08-13"
+	tencentStsHost    = "sts.tencentcloudapi.com"
 )
+
+// tencentStsEndpoint Tencent STS 호출 주소. 테스트에서만 바꾼다.
+var tencentStsEndpoint = "https://sts.tencentcloudapi.com/"
 
 // AssumeRoleWithSAML calls Tencent Cloud CAM STS to exchange a SAML assertion
 // for temporary credentials (TmpSecretId + TmpSecretKey + Token).
 //
-// The request is signed with TC3-HMAC-SHA256 using the provided secretID/secretKey.
+// The request is not signed: this federation entry point takes Authorization: SKIP,
+// so no long-term API key (SecretId/SecretKey) is needed.
 //
-// secretID:      Tencent Cloud API Secret ID (for signing; sub-account with STS permission)
-// secretKey:     Tencent Cloud API Secret Key (for signing)
 // roleArn:       Tencent CAM Role ARN (e.g., qcs::cam::uin/123:roleName/myRole)
 // principalArn:  Tencent CAM SAML provider ARN (e.g., qcs::cam::uin/123:saml-provider/myIdP)
 // samlAssertion: Base64-encoded SAML2 assertion from Keycloak
 // region:        Tencent Cloud region (SAML: X-TC-Region header; endpoint is fixed sts.tencentcloudapi.com)
 func (s *tencentCredentialService) AssumeRoleWithSAML(
 	ctx context.Context,
-	secretID string,
-	secretKey string,
 	roleArn string,
 	principalArn string,
 	samlAssertion string,
@@ -194,9 +185,8 @@ func (s *tencentCredentialService) AssumeRoleWithSAML(
 // Web Identity token (e.g. Keycloak ID Token) for temporary credentials
 // (TmpSecretId + TmpSecretKey + Token).
 //
-// secretID:         Tencent Cloud API Secret ID (SAML 경로와의 일관성을 위해 유지 — SKIP 인증이라 STS
-//                    호출 자체에는 사용되지 않지만, 설정 검증 용도로 SAML과 동일하게 요구한다)
-// secretKey:         Tencent Cloud API Secret Key (위와 동일한 이유로 유지)
+// SAML 과 같이 Authorization: SKIP 으로 호출하므로 장기 API 키(SecretId/SecretKey)가 필요 없다.
+//
 // roleArn:           Tencent CAM Role ARN (e.g., qcs::cam::uin/123:roleName/myRole)
 // providerId:        CAM에 등록한 OIDC Provider의 Name(전체 ARN이 아님). 문서 예시의 리터럴
 //                    "OIDC"를 그대로 보내면 "identity no exist"로 항상 실패함을 실 API로 확인함.
@@ -204,8 +194,6 @@ func (s *tencentCredentialService) AssumeRoleWithSAML(
 // region:            Tencent Cloud region (X-TC-Region 헤더로 전달; 호출 주소는 sts.tencentcloudapi.com 고정)
 func (s *tencentCredentialService) AssumeRoleWithWebIdentity(
 	ctx context.Context,
-	secretID string,
-	secretKey string,
 	roleArn string,
 	providerId string,
 	webIdentityToken string,
@@ -239,9 +227,8 @@ func (s *tencentCredentialService) AssumeRoleWithWebIdentity(
 	req.Header.Set("X-TC-Version", tencentStsVersion)
 	req.Header.Set("X-TC-Timestamp", timestamp)
 	req.Header.Set("X-TC-Region", region)
-	// AssumeRoleWithSAML과 동일한 federation entry point 계열이므로 TC3-HMAC-SHA256 서명을 요구하지
-	// 않을 것으로 예상된다 — Authorization 헤더는 리터럴 문자열 "SKIP" (039 Phase 2에서 SAML로 실 API
-	// 확인된 내용을 준용; OIDC 자체는 아직 실 API로 검증되지 않았으니 인프라 검증 단계에서 재확인 필요).
+	// AssumeRoleWithSAML과 동일한 federation entry point 계열이라 TC3-HMAC-SHA256 서명을 요구하지 않는다 —
+	// Authorization 헤더는 리터럴 문자열 "SKIP"이다(SKIP 으로 실 API 발급 성공 확인).
 	req.Header.Set("Authorization", "SKIP")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -291,53 +278,4 @@ func (s *tencentCredentialService) AssumeRoleWithWebIdentity(
 		Expiration:      expiration,
 		Region:          region,
 	}, nil
-}
-
-// buildTencentTC3Auth constructs the TC3-HMAC-SHA256 Authorization header.
-func buildTencentTC3Auth(secretID, secretKey, date, timestamp, payload string) (string, error) {
-	// Step 1: Build canonical request
-	httpMethod := "POST"
-	canonicalURI := "/"
-	canonicalQueryString := ""
-	canonicalHeaders := fmt.Sprintf("content-type:application/json\nhost:%s\nx-tc-action:%s\n",
-		tencentStsHost, strings.ToLower("AssumeRoleWithSAML"))
-	signedHeaders := "content-type;host;x-tc-action"
-	hashedPayload := sha256hex(payload)
-	canonicalRequest := strings.Join([]string{
-		httpMethod, canonicalURI, canonicalQueryString,
-		canonicalHeaders, signedHeaders, hashedPayload,
-	}, "\n")
-
-	// Step 2: Build string to sign
-	algorithm := "TC3-HMAC-SHA256"
-	credentialScope := fmt.Sprintf("%s/%s/tc3_request", date, tencentStsService)
-	stringToSign := strings.Join([]string{
-		algorithm, timestamp, credentialScope, sha256hex(canonicalRequest),
-	}, "\n")
-
-	// Step 3: Derive signing key
-	secretDate := hmacSHA256([]byte("TC3"+secretKey), date)
-	secretService := hmacSHA256(secretDate, tencentStsService)
-	secretSigning := hmacSHA256(secretService, "tc3_request")
-
-	// Step 4: Calculate signature
-	signature := hex.EncodeToString(hmacSHA256(secretSigning, stringToSign))
-
-	// Step 5: Build Authorization header
-	auth := fmt.Sprintf("%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		algorithm, secretID, credentialScope, signedHeaders, signature)
-
-	return auth, nil
-}
-
-func sha256hex(s string) string {
-	h := sha256.New()
-	h.Write([]byte(s))
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func hmacSHA256(key []byte, data string) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(data))
-	return mac.Sum(nil)
 }

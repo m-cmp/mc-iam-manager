@@ -109,8 +109,6 @@ func idpConfigRequiredKeys(cspType string, method model.AuthMethodType) []string
 		return []string{"role_arn"}
 	case "alibaba":
 		return []string{"audience"}
-	case "tencent":
-		return []string{"secret_id", "secret_key"}
 	case "azure":
 		return []string{"tenant_id", "client_id"}
 	}
