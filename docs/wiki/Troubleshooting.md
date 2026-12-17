@@ -22,7 +22,7 @@ docker compose logs --tail=100 mc-iam-manager
 
 **Cause:** `/readyz` (the container health check) is healthy only after [Initial Setup](Initial-Setup) has created the Keycloak realm and client (Step 1) and the `mc-infra-manager` registry entry (Step 5-1). If the post-init run failed, the service stays unhealthy. Common reasons:
 
-1. `MC_IAM_MANAGER_HOST` points to `http://localhost:5000` (see the next entry).
+1. `MC_IAM_MANAGER_HOST` points to `http://localhost:5000` in an `.env` copied from an older `.env.setup` (see the next entries).
 2. mc-iam-manager was not ready yet when the script ran (cold-start race). The container only waits for mc-iam-manager to be *started* and then sleeps 60 seconds.
 3. mc-infra-manager is not healthy, so Step 6 (`sync-projects`) fails.
 
@@ -47,17 +47,19 @@ curl -s http://localhost:5000/readyz        # expect {"status":"healthy"}
 
 **Symptom:** the post-init log shows `Target URL: http://localhost:5000/api/initial-admin` and `Platform admin init HTTP Status: 000`.
 
-**Cause:** [`.env.setup`](https://github.com/m-cmp/mc-iam-manager/blob/main/.env.setup) defines `MC_IAM_MANAGER_HOST` twice, and its last line `MC_IAM_MANAGER_HOST=http://localhost:5000` wins. Inside the post-init container, `localhost` is the container itself.
+**Applies to:** existing installs that keep using an `.env` created from a `.env.setup` older than v1.0.0.
 
-**Fix:** in `.env`, remove that last line, or set `MC_IAM_MANAGER_HOST=http://mc-iam-manager:5000`. Then re-run the post-init container (previous entry). Check the effective value with `docker compose config | grep MC_IAM_MANAGER_HOST`.
+**Cause:** the `.env` was copied from an older `.env.setup`, which defined `MC_IAM_MANAGER_HOST` twice. Its last line, `MC_IAM_MANAGER_HOST=http://localhost:5000`, wins. Inside the post-init container, `localhost` is the container itself. The current `.env.setup` defines it once.
+
+**Fix:** in `.env`, remove that last line, or set `MC_IAM_MANAGER_HOST=http://mc-iam-manager:5000`. `installAll.sh` does not remove it for you. Then re-run the post-init container (previous entry). Check the effective value with `docker compose config | grep MC_IAM_MANAGER_HOST`.
 
 ### nginx keeps restarting: `invalid number of arguments in "listen" directive`
 
 **Symptom:** after `./installAll.sh -m dev -d localhost`, `mc-iam-manager-nginx` restarts in a loop. `docker compose logs mc-iam-manager-nginx` shows `invalid number of arguments in "listen" directive`.
 
-**Cause:** `nginx.template.local.conf` uses `MC_COST_OPTIMIZER_BE_PORT`, `MC_COST_OPTIMIZER_ALARM_PORT`, `MC_WORKFLOW_MANAGER_PROXY_PORT`, `MC_DATA_MANAGER_PROXY_PORT` and `MC_APPLICATION_MANAGER_PROXY_PORT`. These are not in `.env.setup`, so `0_preset_local.sh` renders `listen ;`.
+**Cause:** `nginx.template.local.conf` uses `MC_COST_OPTIMIZER_BE_PORT`, `MC_COST_OPTIMIZER_ALARM_PORT`, `MC_WORKFLOW_MANAGER_PROXY_PORT`, `MC_DATA_MANAGER_PROXY_PORT` and `MC_APPLICATION_MANAGER_PROXY_PORT`. An `.env` copied from an older `.env.setup` does not have them, so `0_preset_local.sh` renders `listen ;`. This applies to existing installs that keep using an `.env` created from a `.env.setup` older than v1.0.0.
 
-**Fix:** add the five variables to `.env` (values in [Installation Guide, Known issue 2](Installation-Guide#before-you-start)), then:
+**Fix:** add the five variables to `.env` (`MC_COST_OPTIMIZER_BE_PORT=9090`, `MC_COST_OPTIMIZER_ALARM_PORT=9000`, `MC_WORKFLOW_MANAGER_PROXY_PORT=18083`, `MC_DATA_MANAGER_PROXY_PORT=3300`, `MC_APPLICATION_MANAGER_PROXY_PORT=18084`, the same values as `.env.setup` and mc-admin-cli; re-running `installAll.sh` also appends them), then:
 
 ```bash
 ./conf/mc-iam-manager/0_preset_local.sh
@@ -69,7 +71,7 @@ docker compose exec mc-iam-manager-nginx nginx -t
 
 **Symptom:** the certificate was issued (`Certificate generation completed`), but Step 3 fails. `0_preset_prod.sh` stops right after `환경변수를 로드합니다...` ("loading environment variables").
 
-**Cause:** `0_preset_prod.sh` runs with `set -euo pipefail` and reads `MC_COST_OPTIMIZER_BE_PORT` and four related variables with `grep`. When a key is missing from `.env`, `grep` returns 1, and the script exits before writing `nginx.conf`. nginx is left serving the temporary HTTP-only config (`cert pending`).
+**Cause:** `0_preset_prod.sh` runs with `set -euo pipefail` and reads `MC_COST_OPTIMIZER_BE_PORT` and four related variables with `grep`. When a key is missing from `.env` (existing installs that keep using an `.env` created from a `.env.setup` older than v1.0.0), `grep` returns 1, and the script exits before writing `nginx.conf`. nginx is left serving the temporary HTTP-only config (`cert pending`).
 
 **Fix:** add the five variables to `.env` (see the previous entry), then run `./conf/mc-iam-manager/0_preset_prod.sh` and `docker compose restart mc-iam-manager-nginx`. The certificate does not need to be issued again.
 

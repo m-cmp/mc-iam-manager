@@ -17,7 +17,7 @@ services:
   ##### MC-INFRA-CONNECTOR #########################################################################################################################
 
   mc-infra-connector:
-    image: cloudbaristaorg/cb-spider:0.12.18
+    image: cloudbaristaorg/cb-spider:0.14.1
     pull_policy: if_not_present
     container_name: mc-infra-connector
     restart: unless-stopped
@@ -27,15 +27,23 @@ services:
       - target: 1024
         published: ${MC_INFRA_CONNECTOR_PORT}
         protocol: tcp
+    # cb-spider 0.14 keeps its metadata in PostgreSQL (mc-infra-connector-postgres)
+    # instead of the SQLite meta_db, and uses the config bundled in the image.
     volumes:
-      - ./conf/mc-infra-connector/:/root/go/src/github.com/cloud-barista/cb-spider/conf/:ro
-      - ./container-volume/mc-infra-connector/meta_db/:/root/go/src/github.com/cloud-barista/cb-spider/meta_db/
       - ./container-volume/mc-infra-connector/log/:/root/go/src/github.com/cloud-barista/cb-spider/log/
+    depends_on:
+      mc-infra-connector-postgres:
+        condition: service_healthy
     environment:
       - PLUGIN_SW=OFF
       - SERVER_ADDRESS=0.0.0.0:1024
       - SPIDER_USERNAME=${MC_INFRA_CONNECTOR_API_USERNAME:-spider}
       - SPIDER_PASSWORD=${MC_INFRA_CONNECTOR_API_PASSWORD:-spider}
+      - SPIDER_METADB_ENDPOINT=mc-infra-connector-postgres:5432
+      - SPIDER_METADB_USER=${MC_INFRA_CONNECTOR_POSTGRES_USER:-spider}
+      - SPIDER_METADB_PASSWORD=${MC_INFRA_CONNECTOR_POSTGRES_PASSWORD:-spider}
+      - SPIDER_METADB_DATABASE=${MC_INFRA_CONNECTOR_POSTGRES_DB:-cb_spider}
+      - SPIDER_BACKUP_ENABLED=false
       - SPIDER_LOG_LEVEL=${MC_INFRA_CONNECTOR_LOG_LEVEL:-error}
       - SPIDER_HISCALL_LOG_LEVEL=${MC_INFRA_CONNECTOR_HISCALL_LOG_LEVEL:-error}
       - ID_TRANSFORM_MODE=OFF
@@ -44,10 +52,30 @@ services:
       test: ["CMD-SHELL", "curl -f -s http://localhost:1024/spider/readyz || exit 1"]
       <<: *default-health-check
 
+  # mc-infra-connector PostgreSQL (cb-spider metadata DB)
+  mc-infra-connector-postgres:
+    image: postgres:16-alpine
+    container_name: mc-infra-connector-postgres
+    restart: always
+    networks:
+      - mc-infra-connector-network
+    volumes:
+      - ./container-volume/mc-infra-connector/meta_db/postgres:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_USER=${MC_INFRA_CONNECTOR_POSTGRES_USER:-spider}
+      - POSTGRES_PASSWORD=${MC_INFRA_CONNECTOR_POSTGRES_PASSWORD:-spider}
+      - POSTGRES_DB=${MC_INFRA_CONNECTOR_POSTGRES_DB:-cb_spider}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${MC_INFRA_CONNECTOR_POSTGRES_USER:-spider}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   ##### MC-INFRA-MANAGER #########################################################################################################################
 
   mc-infra-manager:
-    image: cloudbaristaorg/cb-tumblebug:0.12.9
+    image: cloudbaristaorg/cb-tumblebug:0.14.1
     container_name: mc-infra-manager
     pull_policy: if_not_present
     restart: unless-stopped
@@ -67,8 +95,8 @@ services:
         condition: service_healthy
       mc-infra-manager-openbao:
         condition: service_healthy
+    # Uses the conf/ and assets/ bundled in the cb-tumblebug 0.14.1 image.
     volumes:
-      - ./conf/mc-infra-manager/:/app/conf/:ro
       - ./container-volume/mc-infra-manager/meta_db/:/app/meta_db/
       - ./container-volume/mc-infra-manager/log/:/app/log/
     environment:
@@ -95,7 +123,7 @@ services:
       <<: *default-health-check
 
   mc-infra-manager-etcd:
-    image: gcr.io/etcd-development/etcd:v3.5.21
+    image: gcr.io/etcd-development/etcd:v3.6.11
     container_name: mc-infra-manager-etcd
     restart: unless-stopped
     networks:
@@ -137,6 +165,9 @@ services:
       - stderr
       - --auth-token
       - simple
+      - --quota-backend-bytes=8589934592
+      - --auto-compaction-mode=periodic
+      - --auto-compaction-retention=1h
     healthcheck:
       test: [ "CMD", "etcdctl", "endpoint", "health", "--endpoints=http://localhost:2379" ]
       <<: *default-health-check
@@ -200,12 +231,12 @@ services:
   mc-iam-manager:
     #container_name: mc-iam-manager
     # Image configuration:
-    # - For production: uses pre-built docker image (cloudbaristaorg/mc-iam-manager:edge)
+    # - For production: uses pre-built docker image (cloudbaristaorg/mc-iam-manager:1.0.0)
     # - For development: uses local Dockerfile.mciammanager
     build:
       context: .
       dockerfile: Dockerfile.mciammanager
-    image: cloudbaristaorg/mc-iam-manager:edge
+    image: cloudbaristaorg/mc-iam-manager:1.0.0
     pull_policy: if_not_present
     platform: linux/amd64
     restart: unless-stopped
@@ -339,6 +370,8 @@ services:
     # restart: unless-stopped
     networks:
       - mc-iam-manager-network
+      # Step 6 (project sync) checks http://mc-infra-manager:1323/tumblebug/readyz
+      - mc-infra-manager-network
     depends_on:
       mc-iam-manager:
         condition: service_started

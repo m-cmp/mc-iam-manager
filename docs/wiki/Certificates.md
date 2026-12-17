@@ -80,7 +80,7 @@ Requirements:
 
 The installer starts nginx with a temporary HTTP-only config, runs certbot, renders the HTTPS config with `0_preset_prod.sh`, and restarts nginx.
 
-> **Known issue:** with an unmodified `.env.setup`, `0_preset_prod.sh` exits with status 1 before writing `nginx.conf`, because `MC_COST_OPTIMIZER_BE_PORT` and four related variables are missing and the script runs with `set -euo pipefail`. Add the variables first, as shown in [Installation Guide, Known issue 2](Installation-Guide#before-you-start).
+> `0_preset_prod.sh` runs with `set -euo pipefail` and requires `MC_COST_OPTIMIZER_BE_PORT` and four related proxy port variables in `.env`. They are in `.env.setup`. An `.env` copied from an older template may lack them; see [Troubleshooting](Troubleshooting).
 
 ### Issue by hand
 

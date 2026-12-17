@@ -28,6 +28,7 @@ sequenceDiagram
 From [`docker-compose-standalone.yaml`](https://github.com/m-cmp/mc-iam-manager/blob/main/docker-compose-standalone.yaml):
 
 - image `ubuntu:22.04`, `env_file: ./.env`, `./conf/mc-iam-manager/` mounted at `/app/mc-iam-manager` (also the working directory)
+- networks: `mc-iam-manager-network` and `mc-infra-manager-network` (Step 6 checks `mc-infra-manager` directly)
 - `depends_on`: `mc-iam-manager` **started** (not healthy), `mc-iam-manager-db` healthy, `mc-iam-manager-kc` healthy
 - no restart policy: it runs once and exits
 
@@ -35,7 +36,7 @@ From [`docker-compose-standalone.yaml`](https://github.com/m-cmp/mc-iam-manager/
 
 `1_setup_auto.sh` first runs `source .env` from its working directory. That file normally does not exist (`conf/mc-iam-manager/.env` is used by mc-admin-cli), so the values come from the container environment (`env_file`). All API calls go to `$MC_IAM_MANAGER_HOST`.
 
-> **Known issue:** `.env.setup` ends with `MC_IAM_MANAGER_HOST=http://localhost:5000`, which overrides the correct `http://mc-iam-manager:5000`. Inside the post-init container that address does not reach mc-iam-manager, so Step 1 fails. Fix `.env` as described in [Installation Guide, Known issue 1](Installation-Guide#before-you-start), then [re-run](#re-running).
+> An `.env` copied from an older `.env.setup` may still end with `MC_IAM_MANAGER_HOST=http://localhost:5000`. Inside the post-init container that address does not reach mc-iam-manager, so Step 1 fails. Delete that line, then [re-run](#re-running).
 
 ## Steps in `1_setup_auto.sh`
 
@@ -98,7 +99,7 @@ cd conf/mc-iam-manager
 ./1_setup_manual.sh        # runs "source ../../.env"; needs curl, jq, wget
 ```
 
-Run it from `conf/mc-iam-manager/`, because it sources `../../.env`. From the host, `MC_IAM_MANAGER_HOST=http://localhost:5000` is the right value.
+Run it from `conf/mc-iam-manager/`, because it sources `../../.env`. It runs on the host, so it calls `http://localhost:${MC_IAM_MANAGER_PORT}` instead of the container-internal `MC_IAM_MANAGER_HOST`. Set `MC_IAM_MANAGER_MANUAL_HOST` to use another address (for example `MC_IAM_MANAGER_MANUAL_HOST=http://10.0.0.5:5000 ./1_setup_manual.sh`).
 
 The menu labels do not match what the options do:
 
