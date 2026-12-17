@@ -23,8 +23,8 @@ flowchart LR
 
 | mc-iam-manager | IdP Config 의 `secret_id`·`secret_key` |
 |---|---|
-| 0.7.4 까지 | **필요.** 없으면 발급이 `Tencent OIDC requires secret_id and secret_key in CspIdpConfig` 로 실패합니다. STS·CAM 권한이 있는 sub-account 키를 넣습니다(요청에는 쓰이지 않음) |
-| [#242](https://github.com/MZC-CSC/mc-iam-manager/pull/242) 반영 버전부터 | **필요 없음.** 넣어도 읽지 않습니다 |
+| 0.7.x 까지 | **필요.** 없으면 발급이 `Tencent OIDC requires secret_id and secret_key in CspIdpConfig` 로 실패합니다. STS·CAM 권한이 있는 sub-account 키를 넣습니다(요청에는 쓰이지 않음) |
+| 1.0.0 부터 | **필요 없음.** 넣어도 읽지 않습니다 |
 
 ### 표기
 
@@ -108,12 +108,12 @@ await api('POST', '/api/csp-accounts', {
 ### 3-2. IdP Config
 
 ```js
-// #242 반영 버전부터
+// 1.0.0 부터
 await api('POST', '/api/csp-idp-configs', {
   name: 'tencent-oidc', csp_account_id: <CSP_ACCOUNT_ID>, auth_method: 'OIDC',
   config: { issuer_url: '<ISSUER>' }
 });
-// 0.7.4 까지는 config 에 secret_id, secret_key 도 넣습니다
+// 0.7.x 까지는 config 에 secret_id, secret_key 도 넣습니다
 ```
 
 ### 3-3. CSP Role
@@ -155,7 +155,7 @@ unset TENCENTCLOUD_SECRET_ID TENCENTCLOUD_SECRET_KEY TENCENTCLOUD_SESSION_TOKEN
 
 | 증상 | 원인 | 조치 |
 |---|---|---|
-| `Tencent OIDC requires secret_id and secret_key in CspIdpConfig` | 0.7.4 까지의 동작 | IdP Config 에 키를 넣거나 #242 반영 버전 사용 |
+| `Tencent OIDC requires secret_id and secret_key in CspIdpConfig` | 0.7.x 까지의 동작 | IdP Config 에 키를 넣거나 1.0.0 이상 사용 |
 | STS `InvalidParameter.WebIdentityTokenError`, 서명·`kid` 관련 오류 | IdentityKey 가 지금 Keycloak JWKS 와 다름(Keycloak 키 교체·재설치) | 2-1 로 다시 만들어 `UpdateOIDCConfig` |
 | `identity no exist` | IDP Identifier 의 마지막 이름이 CAM IdP 이름과 다름 | 3-3 |
 | `aud` 관련 오류 | IdP ClientId 가 ID 토큰 `aud` 와 다름 | 2-2 ClientId 를 `<OIDC_CLIENT>` 로 |

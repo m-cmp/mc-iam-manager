@@ -1154,7 +1154,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new CSP IDP configuration\nSECRET_KEY: config must have the required keys of the account's CSP (see POST /api/workspaces/temporary-credentials); 400 when a key is missing or the gcp service_account_key_json is not a valid key.\nFor an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).",
+                "description": "Create a new CSP IDP configuration\nSECRET_KEY: config must have the required keys of the account's CSP (see POST /api/workspaces/temporary-credentials); 400 when a key is missing or the gcp service_account_key_json is not a valid key.\naws SECRET_KEY cannot be saved: 400 ` + "`" + `aws does not use SECRET_KEY; use an OIDC or SAML IdP config for aws` + "`" + `. aws uses OIDC or SAML.\nFor an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1323,7 +1323,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update CSP IDP configuration details\nSECRET_KEY: when config is sent, the same required-key check as create applies (400).\nWhen saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.",
+                "description": "Update CSP IDP configuration details\nSECRET_KEY: when config is sent, the same checks as create apply (400), including the aws SECRET_KEY block. Updates without config (name, description, is_active) are not checked.\nWhen saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6997,7 +6997,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new csp role. cspRoleName is required: surrounding spaces are removed, and \"mciam-\" is added unless the name already starts with it.\nFor aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.",
+                "description": "Create a new csp role. cspRoleName is required: surrounding spaces are removed, and \"mciam-\" is added unless the name already starts with it.\nFor aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.\nextendedConfig (for example the SAML saml_client_id) is saved as sent for every CSP, so no follow-up PUT is needed. A value that is a management SAML client returns 400. Sending an existing non-aws CSP role again returns the stored record unchanged; use PUT /api/roles/csp/id/{roleId} to change it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -13582,7 +13582,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get temporary credentials for CSP\nAWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.\nAWS and Alibaba SAML: 400 invalid_request when ` + "`" + `saml_client_id` + "`" + ` is not set on the CSP role, or when Keycloak confirms that the SAML client (exact clientId match) or its Role mapper does not exist. Keycloak login, lookup or response errors return 500.\nregion: the request ` + "`" + `region` + "`" + ` is used first, otherwise ` + "`" + `account_info.region` + "`" + ` of the CSP account the target CSP role belongs to. The response carries the used ` + "`" + `region` + "`" + ` and ` + "`" + `regionSource` + "`" + ` (request|account|default|none).\nWhen neither is set, the CSP default region (Seoul) is used with regionSource ` + "`" + `default` + "`" + ` and a ` + "`" + `warnings` + "`" + ` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource ` + "`" + `none` + "`" + `). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.\nEvery response carries ` + "`" + `authMethod` + "`" + ` (OIDC|SAML|SECRET_KEY) and ` + "`" + `longLived` + "`" + ` (true only for SECRET_KEY: a stored long-lived credential with no expiration).\nSECRET_KEY: ` + "`" + `credential` + "`" + ` holds the stored credential in the CSP's own form; key names match the cb-tumblebug credential keys. Required IdP config keys per CSP: aws·alibaba·tencent·ncp ` + "`" + `access_key_id` + "`" + `, ` + "`" + `secret_access_key` + "`" + ` (also returned as ` + "`" + `accessKeyId` + "`" + `, ` + "`" + `secretAccessKey` + "`" + `); gcp ` + "`" + `service_account_key_json` + "`" + ` (a service account JSON key with client_email, private_key, project_id); azure ` + "`" + `tenant_id` + "`" + `, ` + "`" + `client_id` + "`" + `, ` + "`" + `client_secret` + "`" + `, ` + "`" + `subscription_id` + "`" + `; nhn ` + "`" + `identity_endpoint` + "`" + `, ` + "`" + `username` + "`" + `, ` + "`" + `password` + "`" + `, ` + "`" + `domain_name` + "`" + `, ` + "`" + `tenant_id` + "`" + `; kt·openstack the same with ` + "`" + `project_id` + "`" + ` instead of ` + "`" + `tenant_id` + "`" + `. 400 invalid_request when a required key is missing or malformed. The CSP role's IdP/IAM identifiers are not used for SECRET_KEY.",
+                "description": "Get temporary credentials for CSP\nAWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.\nAWS, GCP, Alibaba and Tencent SAML: 400 invalid_request when ` + "`" + `saml_client_id` + "`" + ` is not set on the CSP role (the IdP identifier is not used in its place), or when Keycloak confirms that the SAML client (exact clientId match) does not exist, or for AWS, Alibaba and Tencent that its Role mapper does not exist (GCP checks the client only). Keycloak login, lookup or response errors return 500.\nregion: the request ` + "`" + `region` + "`" + ` is used first, otherwise ` + "`" + `account_info.region` + "`" + ` of the CSP account the target CSP role belongs to. The response carries the used ` + "`" + `region` + "`" + ` and ` + "`" + `regionSource` + "`" + ` (request|account|default|none).\nWhen neither is set, the CSP default region (Seoul) is used with regionSource ` + "`" + `default` + "`" + ` and a ` + "`" + `warnings` + "`" + ` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource ` + "`" + `none` + "`" + `). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.\nEvery response carries ` + "`" + `authMethod` + "`" + ` (OIDC|SAML|SECRET_KEY) and ` + "`" + `longLived` + "`" + ` (true only for SECRET_KEY: a stored long-lived credential with no expiration). OIDC and SAML responses carry ` + "`" + `expiration` + "`" + `; SECRET_KEY responses have no ` + "`" + `expiration` + "`" + ` key.\nSECRET_KEY: ` + "`" + `credential` + "`" + ` holds the stored credential in the CSP's own form; key names match the cb-tumblebug credential keys. Required IdP config keys per CSP: alibaba·tencent·ncp ` + "`" + `access_key_id` + "`" + `, ` + "`" + `secret_access_key` + "`" + ` (also returned as ` + "`" + `accessKeyId` + "`" + `, ` + "`" + `secretAccessKey` + "`" + `; an aws SECRET_KEY config can no longer be saved, one stored earlier uses the same keys); gcp ` + "`" + `service_account_key_json` + "`" + ` (a service account JSON key with client_email, private_key, project_id); azure ` + "`" + `tenant_id` + "`" + `, ` + "`" + `client_id` + "`" + `, ` + "`" + `client_secret` + "`" + `, ` + "`" + `subscription_id` + "`" + `; nhn ` + "`" + `identity_endpoint` + "`" + `, ` + "`" + `username` + "`" + `, ` + "`" + `password` + "`" + `, ` + "`" + `domain_name` + "`" + `, ` + "`" + `tenant_id` + "`" + `; kt·openstack the same with ` + "`" + `project_id` + "`" + ` instead of ` + "`" + `tenant_id` + "`" + `. 400 invalid_request when a required key is missing or malformed. The CSP role's IdP/IAM identifiers are not used for SECRET_KEY.",
                 "consumes": [
                     "application/json"
                 ],
@@ -14928,11 +14928,11 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "expiration": {
-                    "description": "Expiration time",
+                    "description": "만료 시각. 만료가 없는 SECRET_KEY(zero 값)는 응답에서 생략한다",
                     "type": "string"
                 },
                 "longLived": {
-                    "description": "LongLived SECRET_KEY(저장된 장기 자격증명)이면 true. 만료가 없고 expiration 은 zero 값이다",
+                    "description": "LongLived SECRET_KEY(저장된 장기 자격증명)이면 true. 만료가 없어 expiration 은 zero 값이고 JSON 에서 빠진다",
                     "type": "boolean"
                 },
                 "region": {
@@ -17770,7 +17770,7 @@ const docTemplate = `{
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
 var SwaggerInfo = &swag.Spec{
-	Version:          "0.7.5",
+	Version:          "1.0.0",
 	Host:             "",
 	BasePath:         "/",
 	Schemes:          []string{},

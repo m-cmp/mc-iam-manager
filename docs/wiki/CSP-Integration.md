@@ -215,17 +215,33 @@ Step-by-step (Korean): [CSP 임시자격증명 설정·발급 절차](CSP-Tempor
 
 Per CSP and auth method (Korean). Each page covers the CSP side, the Keycloak side, the mc-iam-manager side, how to check, and common errors:
 
-| CSP | OIDC | SAML |
-|---|---|---|
-| AWS | [CSP-Setup-AWS-OIDC-ko](CSP-Setup-AWS-OIDC-ko) | [CSP-Setup-AWS-SAML-ko](CSP-Setup-AWS-SAML-ko) (service account method) |
-| Alibaba | [CSP-Setup-Alibaba-OIDC-ko](CSP-Setup-Alibaba-OIDC-ko) | [CSP-Setup-Alibaba-SAML-ko](CSP-Setup-Alibaba-SAML-ko) |
-| Tencent | [CSP-Setup-Tencent-OIDC-ko](CSP-Setup-Tencent-OIDC-ko) | — |
+| CSP | OIDC | SAML | SECRET_KEY |
+|---|---|---|---|
+| AWS | [CSP-Setup-AWS-OIDC-ko](CSP-Setup-AWS-OIDC-ko) | [CSP-Setup-AWS-SAML-ko](CSP-Setup-AWS-SAML-ko) (service account method) | not allowed (use OIDC or SAML) |
+| GCP | [CSP-Setup-GCP-OIDC-ko](CSP-Setup-GCP-OIDC-ko) | [CSP-Setup-GCP-SAML-ko](CSP-Setup-GCP-SAML-ko) | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| Azure | [CSP-Setup-Azure-OIDC-ko](CSP-Setup-Azure-OIDC-ko) | — (not supported by Azure) | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| Alibaba | [CSP-Setup-Alibaba-OIDC-ko](CSP-Setup-Alibaba-OIDC-ko) | [CSP-Setup-Alibaba-SAML-ko](CSP-Setup-Alibaba-SAML-ko) | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| Tencent | [CSP-Setup-Tencent-OIDC-ko](CSP-Setup-Tencent-OIDC-ko) | [CSP-Setup-Tencent-SAML-ko](CSP-Setup-Tencent-SAML-ko) | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| NCP, NHN | — | — | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| KT, OpenStack | — | — | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) (not verified with a real account) |
 
 Values that break silently:
 
 - Alibaba OIDC fingerprint: register the SHA1 of the **last** certificate in the issuer's TLS chain, not the server certificate. A server certificate fingerprint stops matching when the certificate is renewed (`PublicKeyFingerprintMismatch`).
-- SAML providers (AWS, Alibaba, Tencent) hold a copy of the Keycloak realm signing certificate, and the Tencent OIDC IdentityKey holds a copy of the realm JWKS. Upload them again after a Keycloak key change or reinstall.
-- Alibaba SAML: the Keycloak SAML client ID must be `urn:alibaba:cloudcomputing` (it is the assertion audience).
+- SAML providers (AWS, GCP, Alibaba, Tencent) hold a copy of the Keycloak realm signing certificate, and the Tencent OIDC IdentityKey holds a copy of the realm JWKS. Upload them again after a Keycloak key change or reinstall.
+- Alibaba SAML: the Keycloak SAML client ID must be `urn:alibaba:cloudcomputing`, and GCP SAML: the full WIF provider resource name (the client ID is the assertion audience).
+
+### After a Keycloak reinstall or key change
+
+A reinstall (or recreating the realm or the OIDC client) changes values that are copied into CSP settings. Issuance then fails at the CSP even though nothing changed in mc-iam-manager. Check each item:
+
+| Keycloak value that changes | How to read the new value | Where it is copied | What to do |
+|---|---|---|---|
+| Service account `sub` of `MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME` (changes when the client is recreated) | `sub` of a `client_credentials` token | GCP: WIF principal binding `…/subject/<sub>` on the service account. Azure: federated credential `subject` | Add the binding for the new `sub` ([GCP OIDC](CSP-Setup-GCP-OIDC-ko)); update the federated credential subject ([Azure OIDC](CSP-Setup-Azure-OIDC-ko)) |
+| Realm SAML signing certificate | `<issuer>/protocol/saml/descriptor` | SAML provider metadata in AWS, GCP, Alibaba, Tencent | Upload the descriptor again. GCP needs a two-step update ([GCP SAML](CSP-Setup-GCP-SAML-ko)) |
+| Realm signing key (JWKS `kid`) | `<issuer>/protocol/openid-connect/certs` | Tencent OIDC IdentityKey (a static copy) | Register the JWKS again ([Tencent OIDC](CSP-Setup-Tencent-OIDC-ko)). AWS, GCP, Alibaba and Azure read the JWKS from the issuer |
+| Keycloak SAML clients and token-exchange policies (lost on reinstall) | Keycloak admin console | — | Run `POST /api/setup/keycloak-saml` for AWS SAML; recreate the GCP, Alibaba and Tencent SAML clients by hand |
+| Issuer URL or TLS chain (domain or certificate authority change) | `<issuer>/.well-known/openid-configuration`, `openssl s_client -showcerts` | OIDC providers (issuer), Alibaba OIDC fingerprint | Update the issuer; add the new last-in-chain fingerprint ([Alibaba OIDC](CSP-Setup-Alibaba-OIDC-ko)) |
 
 ## Environment Variables
 

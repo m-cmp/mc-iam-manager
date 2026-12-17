@@ -19,7 +19,10 @@ It wraps Keycloak and PostgreSQL behind one REST API and acts as the token issue
 - **Platform and workspace RBAC**: roles assigned to users and groups, workspaces and projects synced from mc-infra-manager
 - **Menu permissions**: the mc-web-console menu tree and role-to-menu mappings, seeded once from YAML and managed in the database
 - **MCMP API permissions**: a registry of framework services and actions, plus an authorized API proxy
-- **CSP integration**: CSP accounts, IdP configurations (OIDC/SAML), CSP roles and temporary CSP credentials
+- **CSP integration**: CSP accounts, IdP configurations, CSP roles and credentials for AWS, GCP, Azure, Alibaba, Tencent and more
+  - Temporary credentials through Keycloak federation (OIDC, and SAML for AWS, GCP, Alibaba and Tencent), with configuration checks before SAML issuance
+  - `SECRET_KEY`: stored long-lived credentials returned in each CSP's own format, with no expiry. AWS uses OIDC or SAML only
+  - Tencent OIDC and SAML need no long-term API key. See [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) for the per-CSP setup pages
 - **Organizations, groups and company** management
 
 ## Architecture
@@ -93,7 +96,7 @@ Log in with `MC_IAM_MANAGER_PLATFORMADMIN_ID` / `MC_IAM_MANAGER_PLATFORMADMIN_PA
 | Post-install initialization | [Initial Setup](https://github.com/m-cmp/mc-iam-manager/wiki/Initial-Setup) |
 | Menus and role permissions, backup and restore | [Menu and Role Permission](https://github.com/m-cmp/mc-iam-manager/wiki/Menu-and-Role-Permission) |
 | Framework API registry and permissions | [MCMP API Permissions](https://github.com/m-cmp/mc-iam-manager/wiki/MCMP-API-Permissions) |
-| CSP accounts, IdP and temporary credentials | [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) · [CSP Policy Management](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Policy-Management) · [AWS SAML-only Accounts](https://github.com/m-cmp/mc-iam-manager/wiki/AWS-SAML-Only-Accounts) |
+| CSP accounts, IdP and temporary credentials | [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) ([setup page per CSP and auth method](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration#csp-side-setup-outline)) · [CSP Policy Management](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Policy-Management) · [AWS SAML-only Accounts](https://github.com/m-cmp/mc-iam-manager/wiki/AWS-SAML-Only-Accounts) |
 | Organizations, groups and company | [Organizations, Groups and Company](https://github.com/m-cmp/mc-iam-manager/wiki/Organizations-Groups-Company) |
 | REST API and Swagger | [API Reference](https://github.com/m-cmp/mc-iam-manager/wiki/API-Reference) |
 | Validating IAM tokens in other services | [Token Validation for Services](https://github.com/m-cmp/mc-iam-manager/wiki/Token-Validation-for-Services) · [`iamtokenvalidator`](iamtokenvalidator/README.md) |
@@ -112,8 +115,10 @@ The wiki is generated from [`docs/wiki/`](docs/wiki/). To improve the documentat
 | `conf/mc-iam-manager/` | Preset scripts (`0_preset_*.sh`), setup scripts (`1_setup_*.sh`), nginx templates |
 | `iamtokenvalidator/` | Go module for validating mc-iam-manager tokens in other services |
 | `tool/swagger-to-actions/` | Tool that converts framework Swagger specs into MCMP API action seeds |
-| `scripts/` | Demo RBAC and database migration scripts |
+| `scripts/` | Demo RBAC and database migration scripts, certificate renewal (`renew-cert.sh`), wiki sync (`sync-wiki.sh`) |
 | `docs/wiki/` | Wiki page sources |
+| `docs/` | Copy of the Swagger output (`src/docs/` is the source) and role permission backup notes |
+| `dockerfiles/` | Keycloak image, nginx sample configuration and PostgreSQL init script |
 
 ## Contributing
 
