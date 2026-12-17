@@ -59,6 +59,7 @@ func TestIssueCredentials_SecretKeyResponse(t *testing.T) {
 		assert.Equal(t, "SK", out["secretAccessKey"])
 		assert.Equal(t, map[string]interface{}{"aws_access_key_id": "AK", "aws_secret_access_key": "SK"}, out["credential"])
 		assert.Equal(t, "ap-northeast-2", out["region"])
+		assert.NotContains(t, out, "expiration", "만료가 없는 장기 자격증명은 expiration 을 내보내지 않는다")
 	})
 	t.Run("azure", func(t *testing.T) {
 		f := newSecretKeyFixture(t, "azure", map[string]string{"tenant_id": "t", "client_id": "c", "client_secret": "s", "subscription_id": "sub"})
@@ -66,6 +67,7 @@ func TestIssueCredentials_SecretKeyResponse(t *testing.T) {
 		require.Equal(t, http.StatusOK, code, "%v", out)
 		assert.NotContains(t, out, "accessKeyId", "키 쌍이 아닌 CSP 는 accessKeyId 를 채우지 않는다")
 		assert.Equal(t, map[string]interface{}{"tenantId": "t", "clientId": "c", "clientSecret": "s", "subscriptionId": "sub"}, out["credential"])
+		assert.NotContains(t, out, "expiration")
 	})
 }
 

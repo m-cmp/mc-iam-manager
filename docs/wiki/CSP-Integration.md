@@ -71,9 +71,10 @@ When the CSP role has no linked `CspIdpConfig`, AWS, GCP and Alibaba default to 
 | ibm | `access_key_id`, `secret_access_key` | none (only `accessKeyId`, `secretAccessKey`) |
 
 - The `credential` key names match the cb-tumblebug credential keys, so the values can be used as they are to register a connection.
+- The response has `longLived: true` and no `expiration` key, because a stored credential does not expire. OIDC and SAML responses carry `expiration` with the real expiry time and `longLived: false`.
 - Key-pair CSPs (aws, alibaba, tencent, ncp, ibm) also fill `accessKeyId` and `secretAccessKey` as before.
 - The same required keys are checked when an IdP config is created or its `config` is updated (400), in the CSP account readiness and validation, and when issuing (400 `invalid_request`).
-- Every temporary credential response has `authMethod` (`OIDC`, `SAML` or `SECRET_KEY`) and `longLived` (`true` only for `SECRET_KEY`; `expiration` is then the zero time).
+- Every temporary credential response has `authMethod` (`OIDC`, `SAML` or `SECRET_KEY`) and `longLived` (`true` only for `SECRET_KEY`; the `expiration` key is then omitted).
 - Stored values are not encrypted.
 
 ## Temporary Credential Issuance
