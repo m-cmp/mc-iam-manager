@@ -107,7 +107,7 @@ git pull
 # 2. Compare env templates and add new variables to .env by hand
 diff <(grep -oE '^[A-Z_][A-Z0-9_]*' .env.setup | sort -u) <(grep -oE '^[A-Z_][A-Z0-9_]*' .env | sort -u)
 
-# 3. Get the new mc-iam-manager image (prebuilt edge) or build it locally
+# 3. Get the new mc-iam-manager image (prebuilt release image pinned in the compose file) or build it locally
 docker compose pull mc-iam-manager        # or: docker compose build mc-iam-manager
 
 # 4. Recreate
