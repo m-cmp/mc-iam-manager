@@ -19,7 +19,10 @@ Keycloak과 PostgreSQL을 하나의 REST API로 감싸고, 다른 M-CMP 프레�
 - **플랫폼·워크스페이스 RBAC**: 사용자와 그룹에 역할 할당, mc-infra-manager와 동기화되는 워크스페이스·프로젝트
 - **메뉴 권한**: mc-web-console 메뉴 트리와 역할별 메뉴 매핑. YAML로 최초 1회 시드한 뒤 DB에서 관리
 - **MCMP API 권한**: 프레임워크 서비스·액션 레지스트리와 권한 검사가 포함된 API 프록시
-- **CSP 연동**: CSP 계정, IdP 설정(OIDC/SAML), CSP 역할, CSP 임시 자격증명
+- **CSP 연동**: AWS, GCP, Azure, Alibaba, Tencent 등의 CSP 계정, IdP 설정, CSP 역할, 자격증명
+  - Keycloak 연동 임시 자격증명(OIDC, 그리고 AWS·GCP·Alibaba·Tencent 는 SAML). SAML 은 발급 전에 설정을 확인
+  - `SECRET_KEY`: 저장한 장기 자격증명을 CSP 고유 형식으로 반환(만료 없음). AWS 는 OIDC·SAML 만 사용
+  - Tencent OIDC·SAML 은 장기 API 키가 필요 없음. CSP·방식별 설정 페이지는 [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) 참고
 - **조직·그룹·회사** 관리
 
 ## 아키텍처
@@ -92,7 +95,7 @@ curl -s http://localhost:5000/readyz
 | 설치 후 초기화 | [Initial Setup](https://github.com/m-cmp/mc-iam-manager/wiki/Initial-Setup) |
 | 메뉴·역할 권한, 백업과 복구 | [Menu and Role Permission](https://github.com/m-cmp/mc-iam-manager/wiki/Menu-and-Role-Permission) |
 | 프레임워크 API 레지스트리와 권한 | [MCMP API Permissions](https://github.com/m-cmp/mc-iam-manager/wiki/MCMP-API-Permissions) |
-| CSP 계정, IdP, 임시 자격증명 | [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) · [CSP 정책 관리](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Policy-Management-ko) · [SAML 만 쓰는 AWS 계정](https://github.com/m-cmp/mc-iam-manager/wiki/AWS-SAML-Only-Accounts-ko) |
+| CSP 계정, IdP, 임시 자격증명 | [CSP Integration](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration) ([CSP·인증방식별 설정 페이지](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Integration#csp-side-setup-outline)) · [CSP 정책 관리](https://github.com/m-cmp/mc-iam-manager/wiki/CSP-Policy-Management-ko) · [SAML 만 쓰는 AWS 계정](https://github.com/m-cmp/mc-iam-manager/wiki/AWS-SAML-Only-Accounts-ko) |
 | 조직, 그룹, 회사 | [Organizations, Groups and Company](https://github.com/m-cmp/mc-iam-manager/wiki/Organizations-Groups-Company) |
 | REST API와 Swagger | [API Reference](https://github.com/m-cmp/mc-iam-manager/wiki/API-Reference) |
 | 다른 서비스에서 IAM 토큰 검증 | [Token Validation for Services](https://github.com/m-cmp/mc-iam-manager/wiki/Token-Validation-for-Services) · [`iamtokenvalidator`](iamtokenvalidator/README.md) |
@@ -111,8 +114,10 @@ curl -s http://localhost:5000/readyz
 | `conf/mc-iam-manager/` | 프리셋 스크립트(`0_preset_*.sh`), 셋업 스크립트(`1_setup_*.sh`), nginx 템플릿 |
 | `iamtokenvalidator/` | 다른 서비스에서 mc-iam-manager 토큰을 검증하기 위한 Go 모듈 |
 | `tool/swagger-to-actions/` | 프레임워크 Swagger 명세를 MCMP API 액션 시드로 변환하는 도구 |
-| `scripts/` | 데모 RBAC, DB 마이그레이션 스크립트 |
+| `scripts/` | 데모 RBAC, DB 마이그레이션 스크립트, 인증서 갱신(`renew-cert.sh`), 위키 동기화(`sync-wiki.sh`) |
 | `docs/wiki/` | 위키 페이지 원본 |
+| `docs/` | Swagger 생성물 사본(원본은 `src/docs/`), 역할 권한 백업 메모 |
+| `dockerfiles/` | Keycloak 이미지, nginx 설정 샘플, PostgreSQL 초기화 스크립트 |
 
 ## 기여
 
