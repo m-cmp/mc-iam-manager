@@ -139,14 +139,9 @@ var r = await api('POST', '/api/roles/csp', {
   iamIdentifier: 'acs:ram::<ALIBABA_ACCOUNT_ID>:role/<ROLE>',
   extendedConfig: { saml_client_id: 'urn:alibaba:cloudcomputing' }
 });
-// 응답에 extendedConfig.saml_client_id 가 없으면 아래로 다시 넣습니다
-await api('PUT', '/api/roles/csp/id/<CSP_ROLE_ID>', {
-  cspRoleName: '<ROLE>',
-  extendedConfig: { saml_client_id: 'urn:alibaba:cloudcomputing' }
-});
 ```
 
-> **AWS 가 아닌 CSP 는 생성 요청의 `extendedConfig` 가 저장되지 않습니다.** 생성 뒤 `GET /api/roles/csp/id/<CSP_ROLE_ID>` 로 확인하고, 없으면 위 `PUT` 으로 다시 넣습니다. 없으면 발급이 400 `[설정 누락: DB] ... saml_client_id 미등록` 입니다.
+> **버전 차이:** 1.0.0 부터는 생성 요청의 `extendedConfig` 가 그대로 저장됩니다. 0.7.x 까지는 AWS 가 아닌 CSP 의 생성 요청에서 `extendedConfig` 가 빠지므로, 생성 뒤 `PUT /api/roles/csp/id/<CSP_ROLE_ID> { cspRoleName: '<ROLE>', extendedConfig: { saml_client_id: 'urn:alibaba:cloudcomputing' } }` 로 다시 넣습니다. 값이 없으면 발급이 400 `[설정 누락: DB] ... saml_client_id 미등록` 입니다.
 
 - `saml_client_id` 는 3-1 의 Client ID 와 같아야 합니다.
 
@@ -170,7 +165,7 @@ var cred = await api('POST', '/api/workspaces/temporary-credentials',
 | 증상 | 원인 | 조치 |
 |---|---|---|
 | STS `Can't find the intended audience` | Keycloak Client ID(=Audience)가 `urn:alibaba:cloudcomputing` 이 아님 | 3-1 Client ID 변경, CSP Role `saml_client_id` 도 같은 값으로 |
-| 400 `[설정 누락: DB] ... saml_client_id 미등록` | CSP Role `extendedConfig` 가 비어 있음(생성 시 저장 안 됨) | 4-2 의 `PUT` |
+| 400 `[설정 누락: DB] ... saml_client_id 미등록` | CSP Role `extendedConfig.saml_client_id` 가 비어 있음(0.7.x 는 생성 시 저장 안 됨) | `PUT /api/roles/csp/id/<CSP_ROLE_ID>` 로 넣기 (4-2) |
 | `[설정 누락: Keycloak] SAML 클라이언트 ... 확인 실패` | 클라이언트가 없거나 Role mapper 가 없음 | 3-1, 3-2 |
 | `Client requires assertion consumer url set up` | Admin URL 없음 | 3-1 |
 | `Keycloak SAML exchange returned HTTP 403` | 토큰 교환 권한에 `<OIDC_CLIENT>` 없음 | 3-4 |
