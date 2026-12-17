@@ -100,14 +100,16 @@ type mockTencentCredService struct {
 	lastRegion         string
 }
 
-func (m *mockTencentCredService) AssumeRoleWithSAML(_ context.Context, secretID, secretKey, roleArn, principalArn, samlAssertion, region string) (*model.CspCredentialResponse, error) {
+func (m *mockTencentCredService) AssumeRoleWithSAML(_ context.Context, roleArn, principalArn, samlAssertion, region string) (*model.CspCredentialResponse, error) {
 	m.calls++
 	m.lastRegion = region
 	return m.result, m.err
 }
 
-func (m *mockTencentCredService) AssumeRoleWithWebIdentity(_ context.Context, secretID, secretKey, roleArn, providerId, webIdentityToken, region string) (*model.CspCredentialResponse, error) {
+func (m *mockTencentCredService) AssumeRoleWithWebIdentity(_ context.Context, roleArn, providerId, webIdentityToken, region string) (*model.CspCredentialResponse, error) {
 	m.capturedProviderId = providerId
+	m.calls++
+	m.lastRegion = region
 	if m.oidcResult != nil || m.oidcErr != nil {
 		return m.oidcResult, m.oidcErr
 	}

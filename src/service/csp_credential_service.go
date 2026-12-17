@@ -406,18 +406,8 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 	case "tencent":
 		switch authMethod {
 		case model.AuthMethodOIDC:
-			secretID := ""
-			secretKey := ""
-			if targetCspRole.CspIdpConfig != nil {
-				secretID = targetCspRole.CspIdpConfig.Config["secret_id"]
-				secretKey = targetCspRole.CspIdpConfig.Config["secret_key"]
-			}
-			// SAML 경로와 동일하게 secret_id/secret_key 설정을 요구한다. Authorization: SKIP 특성상
-			// STS 호출 자체에는 필요 없을 수 있지만(SAML에서 확인된 내용), 일관성을 위해 유지 —
-			// 불필요 여부 확인 및 요건 완화는 이 작업 범위 밖.
-			if secretID == "" || secretKey == "" {
-				return nil, fmt.Errorf("Tencent OIDC requires secret_id and secret_key in CspIdpConfig")
-			}
+			// Tencent STS AssumeRoleWithWebIdentity·AssumeRoleWithSAML 은 Authorization: SKIP 으로 호출하므로
+			// 장기 API 키(secret_id/secret_key)가 필요 없다. Config 에 값이 있어도 쓰지 않는다.
 			impersonationToken, err := s.keycloakService.GetImpersonationTokenByServiceAccount(ctx)
 			if err != nil {
 				log.Printf("[CSP_CREDENTIAL] Error getting impersonation token for Tencent: %v", err)
@@ -434,17 +424,8 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 				providerName = idpArn[idx+1:]
 			}
 			log.Printf("[CSP_CREDENTIAL] Calling Tencent AssumeRoleWithWebIdentity... ProviderId: %s", providerName)
-			return s.tencentCredService.AssumeRoleWithWebIdentity(ctx, secretID, secretKey, roleArn, providerName, impersonationToken.IDToken, region)
+			return s.tencentCredService.AssumeRoleWithWebIdentity(ctx, roleArn, providerName, impersonationToken.IDToken, region)
 		case model.AuthMethodSAML:
-			secretID := ""
-			secretKey := ""
-			if targetCspRole.CspIdpConfig != nil {
-				secretID = targetCspRole.CspIdpConfig.Config["secret_id"]
-				secretKey = targetCspRole.CspIdpConfig.Config["secret_key"]
-			}
-			if secretID == "" || secretKey == "" {
-				return nil, fmt.Errorf("Tencent SAML requires secret_id and secret_key in CspIdpConfig")
-			}
 			samlClientAudience := idpArn
 			if extConfig, ok := targetCspRole.ExtendedConfig["saml_client_id"].(string); ok && extConfig != "" {
 				samlClientAudience = extConfig
@@ -455,7 +436,7 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 				return nil, fmt.Errorf("failed to get SAML assertion for Tencent: %w", err)
 			}
 			log.Printf("[CSP_CREDENTIAL] Calling Tencent AssumeRoleWithSAML...")
-			return s.tencentCredService.AssumeRoleWithSAML(ctx, secretID, secretKey, roleArn, idpArn, samlAssertion, region)
+			return s.tencentCredService.AssumeRoleWithSAML(ctx, roleArn, idpArn, samlAssertion, region)
 		case model.AuthMethodSecretKey:
 			return getSecretKeyCredentials(cspType, targetCspRole.CspIdpConfig, region)
 		default:

@@ -32,7 +32,7 @@ Key sources: [src/service/csp_credential_service.go](https://github.com/m-cmp/mc
 | `role_arn` | AWS role for connection test and for `/api/csp/iam` |
 | `audience` | Alibaba OIDC audience |
 | `tenant_id`, `client_id` | Azure OIDC federated credential |
-| `secret_id`, `secret_key` | Tencent STS request signing (OIDC and SAML) |
+| `secret_id`, `secret_key` | Not used. Tencent OIDC and SAML call STS without a signature (`Authorization: SKIP`), so no long-term API key is needed. Values in an existing config are ignored |
 | `profile_id` | IBM trusted profile |
 | `access_key_id`, `secret_access_key` | `SECRET_KEY` method |
 | `oidc_provider_arn`, `saml_provider_arn`, `issuer_url`, `metadata_url`, ... | Descriptive / test helpers |

@@ -17,6 +17,7 @@ package service
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/m-cmp/mc-iam-manager/config"
@@ -298,11 +299,6 @@ func TestIntegrationCred_Tencent_SAML(t *testing.T) {
 	if cspRole.CspIdpConfig == nil {
 		t.Skip("Tencent CspRole에 CspIdpConfig 없음 — 건너뜁니다")
 	}
-	secretID := cspRole.CspIdpConfig.Config["secret_id"]
-	secretKey := cspRole.CspIdpConfig.Config["secret_key"]
-	if secretID == "" || secretKey == "" {
-		t.Skipf("CspIdpConfig(id=%d) secret_id 또는 secret_key 미설정 — 건너뜁니다", cspRole.CspIdpConfig.ID)
-	}
 	roleArn := cspRole.IamIdentifier
 	principalArn := cspRole.IdpIdentifier
 	samlClientID := principalArn
@@ -318,7 +314,7 @@ func TestIntegrationCred_Tencent_SAML(t *testing.T) {
 	t.Logf("KC SAML assertion len=%d", len(assertion))
 
 	tencentSvc := NewTencentCredentialService()
-	cred, err := tencentSvc.AssumeRoleWithSAML(ctx, secretID, secretKey, roleArn, principalArn, assertion, "ap-guangzhou")
+	cred, err := tencentSvc.AssumeRoleWithSAML(ctx, roleArn, principalArn, assertion, "ap-guangzhou")
 	require.NoError(t, err, "Tencent AssumeRoleWithSAML 실패")
 
 	assert.NotEmpty(t, cred.AccessKeyId)
@@ -326,6 +322,40 @@ func TestIntegrationCred_Tencent_SAML(t *testing.T) {
 	assert.NotEmpty(t, cred.SessionToken)
 	assert.Equal(t, "tencent", cred.CspType)
 	t.Logf("Tencent SAML cred: AccessKeyId=%s Expiration=%s (CspRole id=%d)", cred.AccessKeyId, cred.Expiration, cspRole.ID)
+}
+
+// ── Tencent OIDC ──────────────────────────────────────────────────────────────
+
+// TestIntegrationCred_Tencent_OIDC DB에서 Tencent OIDC CspRole 조회 → AssumeRoleWithWebIdentity.
+// 장기 API 키(secret_id/secret_key) 없이 Authorization: SKIP 으로 호출한다.
+func TestIntegrationCred_Tencent_OIDC(t *testing.T) {
+	skipIfNotIntegration(t)
+	initKCForCred(t)
+	db := initGormDB(t)
+	cspRole := findCspRole(t, db, "tencent", model.AuthMethodOIDC)
+
+	roleArn := cspRole.IamIdentifier
+	// 발급 코드와 같이 IdpIdentifier(qcs::cam::uin/{uin}:oidc-provider/{name})의 마지막 Name 을 ProviderId 로 쓴다
+	providerName := cspRole.IdpIdentifier
+	if idx := strings.LastIndex(providerName, "/"); idx != -1 {
+		providerName = providerName[idx+1:]
+	}
+	ctx := context.Background()
+
+	kcSvc := NewKeycloakService()
+	jwt, err := kcSvc.GetImpersonationTokenByServiceAccount(ctx)
+	require.NoError(t, err, "Keycloak OIDC 토큰 발급 실패")
+	require.NotEmpty(t, jwt.IDToken, "Tencent STS 는 ID Token 이 필요하다")
+
+	tencentSvc := NewTencentCredentialService()
+	cred, err := tencentSvc.AssumeRoleWithWebIdentity(ctx, roleArn, providerName, jwt.IDToken, "ap-seoul")
+	require.NoError(t, err, "Tencent AssumeRoleWithWebIdentity 실패")
+
+	assert.NotEmpty(t, cred.AccessKeyId)
+	assert.NotEmpty(t, cred.SecretAccessKey)
+	assert.NotEmpty(t, cred.SessionToken)
+	assert.Equal(t, "tencent", cred.CspType)
+	t.Logf("Tencent OIDC cred: Expiration=%s (CspRole id=%d)", cred.Expiration, cspRole.ID)
 }
 
 // ── IBM OIDC ──────────────────────────────────────────────────────────────────
