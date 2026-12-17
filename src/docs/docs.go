@@ -6997,7 +6997,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new csp role. cspRoleName is required: surrounding spaces are removed, and \"mciam-\" is added unless the name already starts with it.\nFor aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.",
+                "description": "Create a new csp role. cspRoleName is required: surrounding spaces are removed, and \"mciam-\" is added unless the name already starts with it.\nFor aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.\nextendedConfig (for example the SAML saml_client_id) is saved as sent for every CSP, so no follow-up PUT is needed. A value that is a management SAML client returns 400. Sending an existing non-aws CSP role again returns the stored record unchanged; use PUT /api/roles/csp/id/{roleId} to change it.",
                 "consumes": [
                     "application/json"
                 ],
