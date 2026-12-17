@@ -111,6 +111,11 @@ func (s *CspRoleService) CreateCspRole(req *model.CreateCspRoleRequest) (*model.
 			IdpIdentifier: req.IdpIdentifier,
 			IamIdentifier: req.IamIdentifier,
 		}
+		// extendedConfig(예: SAML 의 saml_client_id)도 요청 값 그대로 저장한다. 이전에는 빠져 생성 뒤 PUT 이 필요했다.
+		// guardUserSamlClient 검사는 위(1)에서 이미 했다.
+		if len(req.ExtendedConfig) > 0 {
+			cspRole.ExtendedConfig = req.ExtendedConfig
+		}
 		applyCspIdpConfig(cspRole, idpConfig)
 		if err := s.cspRoleRepo.CreateCspRoleRecord(cspRole); err != nil {
 			return nil, fmt.Errorf("failed to create CSP role record: %w", err)
@@ -198,12 +203,18 @@ func (s *CspRoleService) ensureKeycloakClientForCspRole(req *model.CreateCspRole
 			samlClientID = id
 		}
 		if samlClientID == "" {
-			if req.CspType == "alibaba" {
+			// gcp·alibaba·tencent SAML 발급은 saml_client_id 가 꼭 있어야 한다(발급 사전 확인과 같은 규칙)
+			if req.CspType == "gcp" || req.CspType == "alibaba" || req.CspType == "tencent" {
 				return fmt.Errorf("extendedConfig.saml_client_id is not set; issuing SAML credentials will fail until it is set (PUT /api/roles/csp/id/%d)", role.ID)
 			}
 			return nil
 		}
-		if _, err := s.keycloakService.CheckSAMLClientConfig(ctx, samlClientID); err != nil {
+		// 발급 사전 확인과 같은 기준: gcp 는 클라이언트 존재만, 그 밖은 Role attribute mapper 까지
+		check := s.keycloakService.CheckSAMLClientConfig
+		if req.CspType == "gcp" {
+			check = s.keycloakService.CheckSAMLClientExists
+		}
+		if _, err := check(ctx, samlClientID); err != nil {
 			return fmt.Errorf("SAML client check failed for %s: %w", req.CspType, err)
 		}
 	case constants.AuthMethodOIDC:

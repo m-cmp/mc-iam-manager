@@ -122,6 +122,7 @@ func TestGetTemporaryCredentials_Region_AwsDefault(t *testing.T) {
 func TestGetTemporaryCredentials_Region_TencentDefault(t *testing.T) {
 	tencent := &mockTencentCredService{result: tencentSamlCred}
 	mapping := buildMapping(constants.AuthMethodSAML, idpArn, roleArn, model.AuthMethodSAML, map[string]string{"secret_id": "id", "secret_key": "key"})
+	mapping.CspRoles[0].ExtendedConfig = map[string]interface{}{"saml_client_id": "urn:tencent:cloud:saml"} // SAML 사전 체크: saml_client_id 필수
 	svc := newCredServiceWithMocks(credServiceDeps{
 		aws: &mockAwsCredService{}, gcp: &mockGcpCredService{}, alibaba: &mockAlibabaCredService{}, azure: &mockAzureCredService{},
 		tencent: tencent, ibm: &mockIbmCredService{}, kc: samlKC(),

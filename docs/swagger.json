@@ -4,7 +4,7 @@
         "description": "MC IAM Manager API Documentation",
         "title": "MC IAM Manager API",
         "contact": {},
-        "version": "0.7.5"
+        "version": "1.0.0"
     },
     "basePath": "/",
     "paths": {
@@ -1147,7 +1147,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new CSP IDP configuration\nFor an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).",
+                "description": "Create a new CSP IDP configuration\nSECRET_KEY: config must have the required keys of the account's CSP (see POST /api/workspaces/temporary-credentials); 400 when a key is missing or the gcp service_account_key_json is not a valid key.\naws SECRET_KEY cannot be saved: 400 `aws does not use SECRET_KEY; use an OIDC or SAML IdP config for aws`. aws uses OIDC or SAML.\nFor an active aws SAML config with saml_client_id, the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings (Keycloak failures do not undo the save).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1316,7 +1316,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update CSP IDP configuration details\nWhen saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.",
+                "description": "Update CSP IDP configuration details\nSECRET_KEY: when config is sent, the same checks as create apply (400), including the aws SECRET_KEY block. Updates without config (name, description, is_active) are not checked.\nWhen saving makes an active aws SAML config issue with the service account (saml_client_id added, changed or the config activated), the user role pairs of its mapped CSP roles are synced right after saving, and the response also has samlPairs and warnings. Removing saml_client_id keeps the pairs. Keycloak failures do not undo the save.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6990,7 +6990,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Create a new csp role. cspRoleName is required: surrounding spaces are removed, and \"mciam-\" is added unless the name already starts with it.\nFor aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.",
+                "description": "Create a new csp role. cspRoleName is required: surrounding spaces are removed, and \"mciam-\" is added unless the name already starts with it.\nFor aws, the final name (with the prefix) must be 1-64 characters of letters, digits and +=,.@_-. An invalid name returns 400 before anything is created or saved.\nextendedConfig (for example the SAML saml_client_id) is saved as sent for every CSP, so no follow-up PUT is needed. A value that is a management SAML client returns 400. Sending an existing non-aws CSP role again returns the stored record unchanged; use PUT /api/roles/csp/id/{roleId} to change it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -10781,7 +10781,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Reactivate a deactivated user account (INACTIVE → ACTIVE).",
+                "description": "Reactivate a deactivated user account (INACTIVE → ACTIVE). Users in any other status return 400.",
                 "tags": [
                     "users"
                 ],
@@ -10846,7 +10846,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Deactivate a user account (ACTIVE → INACTIVE). Keycloak login is disabled.",
+                "description": "Deactivate a user account (ACTIVE → INACTIVE). Keycloak login is disabled.\nOnly approved users (status ACTIVE and enabled in Keycloak) can be deactivated. Users who are pending approval, rejected, withdrawn, or have requested withdrawal return 409.",
                 "tags": [
                     "users"
                 ],
@@ -10866,7 +10866,7 @@
                         "description": "No Content"
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "Invalid ID, self-deactivation, or user already inactive",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -10885,6 +10885,15 @@
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "User is not an approved active user",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -11374,7 +11383,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update user status (active/inactive)",
+                "description": "Approve or reject a user who signed up and is waiting for approval.\n- `approved`: enable the user in Keycloak. Only users pending approval or REJECTED can be approved; a rejected user becomes ACTIVE again. Approving a user who is already approved succeeds without changes. INACTIVE, WITHDRAWAL_REQUESTED and WITHDRAWN users return 409 (use the activate API to reactivate an INACTIVE user).\n- `disabled` (or `rejected`): reject the user. The user must be pending approval (status ACTIVE and disabled in Keycloak). The status becomes REJECTED and the user stays disabled in Keycloak. Rejecting a user that is already REJECTED succeeds without changes.\nAny other value returns 400. To deactivate or reactivate an approved user, use the deactivate and activate APIs.",
                 "consumes": [
                     "application/json"
                 ],
@@ -11384,18 +11393,18 @@
                 "tags": [
                     "users"
                 ],
-                "summary": "Update user status",
+                "summary": "Approve or reject a user pending approval",
                 "operationId": "updateUserStatus",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "User ID",
-                        "name": "id",
+                        "description": "User DB ID",
+                        "name": "userId",
                         "in": "path",
                         "required": true
                     },
                     {
-                        "description": "User Status",
+                        "description": "status: approved | disabled | rejected",
                         "name": "status",
                         "in": "body",
                         "required": true,
@@ -11405,14 +11414,11 @@
                     }
                 ],
                 "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/model.User"
-                        }
+                    "204": {
+                        "description": "No Content"
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "Invalid ID, invalid body, or unsupported status value",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -11420,8 +11426,17 @@
                             }
                         }
                     },
-                    "404": {
-                        "description": "Not Found",
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "The user's current status does not allow approval or rejection",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -13560,7 +13575,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get temporary credentials for CSP\nAWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.\nAWS and Alibaba SAML: 400 invalid_request when `saml_client_id` is not set on the CSP role, or when Keycloak confirms that the SAML client (exact clientId match) or its Role mapper does not exist. Keycloak login, lookup or response errors return 500.\nregion: the request `region` is used first, otherwise `account_info.region` of the CSP account the target CSP role belongs to. The response carries the used `region` and `regionSource` (request|account|default|none).\nWhen neither is set, the CSP default region (Seoul) is used with regionSource `default` and a `warnings` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource `none`). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.",
+                "description": "Get temporary credentials for CSP\nAWS SAML: before issuing, the SAML provider is read with the management credential. 400 invalid_request when the provider does not exist in AWS; other check failures (e.g. AccessDenied) only log a warning.\nAWS, GCP, Alibaba and Tencent SAML: 400 invalid_request when `saml_client_id` is not set on the CSP role (the IdP identifier is not used in its place), or when Keycloak confirms that the SAML client (exact clientId match) does not exist, or for AWS, Alibaba and Tencent that its Role mapper does not exist (GCP checks the client only). Keycloak login, lookup or response errors return 500.\nregion: the request `region` is used first, otherwise `account_info.region` of the CSP account the target CSP role belongs to. The response carries the used `region` and `regionSource` (request|account|default|none).\nWhen neither is set, the CSP default region (Seoul) is used with regionSource `default` and a `warnings` entry: aws ap-northeast-2, tencent ap-seoul, alibaba ap-northeast-2. Other CSPs (e.g. gcp) proceed without a region (regionSource `none`). AWS calls the regional STS endpoint sts.{region}.amazonaws.com. 400 invalid_region for a malformed region.\nEvery response carries `authMethod` (OIDC|SAML|SECRET_KEY) and `longLived` (true only for SECRET_KEY: a stored long-lived credential with no expiration). OIDC and SAML responses carry `expiration`; SECRET_KEY responses have no `expiration` key.\nSECRET_KEY: `credential` holds the stored credential in the CSP's own form; key names match the cb-tumblebug credential keys. Required IdP config keys per CSP: alibaba·tencent·ncp `access_key_id`, `secret_access_key` (also returned as `accessKeyId`, `secretAccessKey`; an aws SECRET_KEY config can no longer be saved, one stored earlier uses the same keys); gcp `service_account_key_json` (a service account JSON key with client_email, private_key, project_id); azure `tenant_id`, `client_id`, `client_secret`, `subscription_id`; nhn `identity_endpoint`, `username`, `password`, `domain_name`, `tenant_id`; kt·openstack the same with `project_id` instead of `tenant_id`. 400 invalid_request when a required key is missing or malformed. The CSP role's IdP/IAM identifiers are not used for SECRET_KEY.",
                 "consumes": [
                     "application/json"
                 ],
@@ -13573,6 +13588,12 @@
                 "summary": "Get temporary credentials",
                 "operationId": "mciamGetTemporaryCredentials",
                 "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.CspCredentialResponse"
+                        }
+                    },
                     "400": {
                         "description": "error, errorCode",
                         "schema": {
@@ -14866,6 +14887,85 @@
                 },
                 "valid": {
                     "type": "boolean"
+                }
+            }
+        },
+        "model.CspCredentialResponse": {
+            "type": "object",
+            "properties": {
+                "accessKeyId": {
+                    "description": "AWS Access Key ID",
+                    "type": "string"
+                },
+                "accessKeySecret": {
+                    "description": "Alibaba STS Access Key Secret",
+                    "type": "string"
+                },
+                "accessToken": {
+                    "description": "GCP OAuth2 Access Token",
+                    "type": "string"
+                },
+                "authMethod": {
+                    "description": "AuthMethod 발급에 쓴 방식: OIDC | SAML | SECRET_KEY",
+                    "type": "string"
+                },
+                "credential": {
+                    "description": "Credential SECRET_KEY 일 때 CSP 고유 자격증명. 키 이름은 cb-tumblebug credential 키와 같다\n(예: aws aws_access_key_id·aws_secret_access_key, azure tenantId·clientId·clientSecret·subscriptionId)",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "cspType": {
+                    "description": "e.g., \"aws\", \"gcp\"",
+                    "type": "string"
+                },
+                "expiration": {
+                    "description": "만료 시각. 만료가 없는 SECRET_KEY(zero 값)는 응답에서 생략한다",
+                    "type": "string"
+                },
+                "longLived": {
+                    "description": "LongLived SECRET_KEY(저장된 장기 자격증명)이면 true. 만료가 없어 expiration 은 zero 값이고 JSON 에서 빠진다",
+                    "type": "boolean"
+                },
+                "region": {
+                    "description": "Optional: AWS/Alibaba Region",
+                    "type": "string"
+                },
+                "regionSource": {
+                    "description": "RegionSource region 출처: request(요청) | account(CSP 계정 account_info.region) | default(CSP 기본 리전, 서울) | none(기본 리전이 없는 CSP — region 비움)",
+                    "type": "string"
+                },
+                "secretAccessKey": {
+                    "description": "AWS Secret Access Key",
+                    "type": "string"
+                },
+                "securityToken": {
+                    "description": "Alibaba STS Security Token",
+                    "type": "string"
+                },
+                "sessionToken": {
+                    "description": "AWS Session Token",
+                    "type": "string"
+                },
+                "tokenType": {
+                    "description": "GCP Token Type (Bearer)",
+                    "type": "string"
+                },
+                "usedRole": {
+                    "description": "UsedRole 발급에 사용한 워크스페이스 역할과 출처 (직접 배정 우선, 없으면 그룹 역할)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.UsedWorkspaceRole"
+                        }
+                    ]
+                },
+                "warnings": {
+                    "description": "Warnings 발급은 됐지만 알릴 내용 (예: 계정 region 미설정으로 기본 리전 사용)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -17425,13 +17525,15 @@
                 "ACTIVE",
                 "INACTIVE",
                 "WITHDRAWAL_REQUESTED",
-                "WITHDRAWN"
+                "WITHDRAWN",
+                "REJECTED"
             ],
             "x-enum-varnames": [
                 "UserStatusActive",
                 "UserStatusInactive",
                 "UserStatusWithdrawalRequested",
-                "UserStatusWithdrawn"
+                "UserStatusWithdrawn",
+                "UserStatusRejected"
             ]
         },
         "model.UserStatusRequest": {

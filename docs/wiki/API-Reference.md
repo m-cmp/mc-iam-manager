@@ -27,9 +27,9 @@ mc-iam-manager exposes a REST API built with [Echo](https://echo.labstack.com/).
 | [`src/docs/swagger.json`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/docs/swagger.json) | **Canonical.** Read by the registry consistency test |
 | [`src/docs/swagger.yaml`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/docs/swagger.yaml) | Canonical, YAML form. Input to `tool/swagger-to-actions` ([`frameworks.yaml`](https://github.com/m-cmp/mc-iam-manager/blob/main/tool/swagger-to-actions/frameworks.yaml)) |
 | [`src/docs/docs.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/src/docs/docs.go) | Canonical. Go package imported by `main.go`; this is what Swagger UI serves |
-| [`docs/swagger.json`](https://github.com/m-cmp/mc-iam-manager/blob/main/docs/swagger.json), [`docs/swagger.yaml`](https://github.com/m-cmp/mc-iam-manager/blob/main/docs/swagger.yaml), [`docs/docs.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/docs/docs.go) | **Stale copy.** It has drifted from `src/docs/` |
+| [`docs/swagger.json`](https://github.com/m-cmp/mc-iam-manager/blob/main/docs/swagger.json), [`docs/swagger.yaml`](https://github.com/m-cmp/mc-iam-manager/blob/main/docs/swagger.yaml), [`docs/docs.go`](https://github.com/m-cmp/mc-iam-manager/blob/main/docs/docs.go) | **Copy.** Not read by any code. Re-synced with `src/docs/` in 1.0.0 (`cp src/docs/* docs/`); it drifts again if regeneration skips the copy |
 
-How far the copy has drifted (as of v0.7.0): `docs/swagger.json` lists 233 operations and `src/docs/swagger.json` lists 232. The extra one is `GET /api/setup/initial-role-menu-permission` (`initializeMenuPermissions`, deprecated). No route for it exists in `src/main.go`. Treat `src/docs/` as the only source of truth.
+Before 1.0.0 the copy had drifted (as of v0.7.0): `docs/swagger.json` lists 233 operations and `src/docs/swagger.json` lists 232. The extra one is `GET /api/setup/initial-role-menu-permission` (`initializeMenuPermissions`, deprecated). No route for it exists in `src/main.go`. Treat `src/docs/` as the only source of truth.
 
 ## Regenerating the Spec
 

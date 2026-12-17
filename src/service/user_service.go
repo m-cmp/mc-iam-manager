@@ -42,7 +42,45 @@ type UserService struct {
 	workspaceRoleRepo *repository.WorkspaceRoleRepository
 	workspaceRepo     *repository.WorkspaceRepository
 	tokenRepo         *repository.TokenRepository
-	// keycloakService   KeycloakService // Removed dependency
+	// kc 는 테스트에서만 넣는다. 비어 있으면 호출할 때 NewKeycloakService() 를 쓴다
+	kc KeycloakService
+}
+
+// NewUserServiceWithKeycloak Keycloak 호출을 바꿔 끼운 UserService (테스트용)
+func NewUserServiceWithKeycloak(db *gorm.DB, kc KeycloakService) *UserService {
+	s := NewUserService(db)
+	s.kc = kc
+	return s
+}
+
+func (s *UserService) keycloak() KeycloakService {
+	if s.kc != nil {
+		return s.kc
+	}
+	return NewKeycloakService()
+}
+
+// UserStatusConflictError 지금 사용자 상태에서는 할 수 없는 상태 변경 (HTTP 409)
+type UserStatusConflictError struct {
+	Message string
+}
+
+func (e *UserStatusConflictError) Error() string { return e.Message }
+
+func userStatusConflict(format string, args ...interface{}) error {
+	return &UserStatusConflictError{Message: fmt.Sprintf(format, args...)}
+}
+
+// keycloakEnabled Keycloak 의 사용자 활성 여부. 조회에 실패하면 오류를 돌려주고 상태를 바꾸지 않는다
+func (s *UserService) keycloakEnabled(ctx context.Context, kcUserID string) (bool, error) {
+	kcUser, err := s.keycloak().GetUser(ctx, kcUserID)
+	if err != nil {
+		return false, fmt.Errorf("failed to get user from keycloak: %w", err)
+	}
+	if kcUser == nil || kcUser.Enabled == nil {
+		return false, fmt.Errorf("failed to get user from keycloak: empty response")
+	}
+	return *kcUser.Enabled, nil
 }
 
 // NewUserService constructor initializes repositories internally
@@ -247,7 +285,7 @@ func (s *UserService) UpdateUser(ctx context.Context, user *model.User) error {
 // ListUsers retrieves users, merging data from Keycloak and the local DB.
 // enabled nil = all users, true = active only, false = disabled (pending approval) only.
 func (s *UserService) ListUsers(ctx context.Context, enabled *bool) ([]model.User, error) {
-	ks := NewKeycloakService() // Create KeycloakService instance when needed
+	ks := s.keycloak() // Create KeycloakService instance when needed
 	kcUsers, err := ks.GetUsers(ctx, enabled)
 	if err != nil {
 		return nil, err
@@ -310,6 +348,7 @@ func (s *UserService) ListUsers(ctx context.Context, enabled *bool) ([]model.Use
 
 		if dbUser, dbExists := userMap[kcID]; dbExists {
 			mergedUser.ID = dbUser.ID
+			mergedUser.Status = dbUser.Status
 			mergedUser.Description = dbUser.Description
 			mergedUser.CreatedAt = dbUser.CreatedAt
 			mergedUser.UpdatedAt = dbUser.UpdatedAt
@@ -476,15 +515,69 @@ func (s *UserService) DeleteUser(ctx context.Context, id uint) error {
 }
 
 // ApproveUser enables a user in Keycloak and ensures they exist in the local DB.
+// 승인 대기(DB ACTIVE, Keycloak 비활성)와 거절(REJECTED) 사용자만 승인한다. 거절했던 사용자는 DB 상태를 ACTIVE 로 되돌린다.
+// 이미 승인된 사용자는 바꾸지 않고 성공으로 본다. 비활성·탈퇴·탈퇴 신청 사용자는 거부한다(재활성화는 activate 로만).
+// DB 에 아직 없는 사용자는 지금처럼 Keycloak 에서 활성화한 뒤 DB 에 만든다.
 func (s *UserService) ApproveUser(ctx context.Context, kcUserID string) error {
-	ks := NewKeycloakService() // Create KeycloakService instance when needed
-	err := ks.EnableUser(ctx, kcUserID)
+	dbUser, err := s.userRepo.FindByKcID(kcUserID)
 	if err != nil {
+		return err
+	}
+	if dbUser != nil {
+		switch dbUser.Status {
+		case model.UserStatusRejected:
+		case model.UserStatusActive:
+			enabled, err := s.keycloakEnabled(ctx, kcUserID)
+			if err != nil {
+				return err
+			}
+			if enabled {
+				return nil
+			}
+		default:
+			return userStatusConflict("only users pending approval or rejected can be approved (status: %s)", dbUser.Status)
+		}
+	}
+	if err := s.keycloak().EnableUser(ctx, kcUserID); err != nil {
 		return fmt.Errorf("failed to enable user in keycloak: %w", err)
 	}
-	_, err = s.SyncUser(ctx, kcUserID)
+	synced, err := s.SyncUser(ctx, kcUserID)
 	if err != nil {
 		fmt.Printf("Warning: User %s enabled in Keycloak, but failed to sync/create in local DB: %v\n", kcUserID, err)
+		return nil
+	}
+	if synced != nil && synced.Status == model.UserStatusRejected {
+		if err := s.userRepo.UpdateStatus(synced.ID, model.UserStatusActive); err != nil {
+			return fmt.Errorf("failed to update user status in db: %w", err)
+		}
+	}
+	return nil
+}
+
+// RejectUser 가입 승인 거절 (승인 대기 → REJECTED).
+// 승인 대기는 DB ACTIVE 이면서 Keycloak 비활성인 사용자다. Keycloak 은 비활성 그대로 두고 DB 상태만 바꾼다.
+// 이미 거절한 사용자는 바꾸지 않고 성공으로 본다.
+func (s *UserService) RejectUser(ctx context.Context, userID uint) error {
+	user, err := s.userRepo.FindUserByID(userID)
+	if err != nil {
+		return fmt.Errorf("user not found: %w", err)
+	}
+	switch user.Status {
+	case model.UserStatusRejected:
+		return nil
+	case model.UserStatusActive:
+	default:
+		return userStatusConflict("only users pending approval can be rejected (status: %s)", user.Status)
+	}
+	enabled, err := s.keycloakEnabled(ctx, user.KcId)
+	if err != nil {
+		return err
+	}
+	if enabled {
+		return userStatusConflict("user is already approved")
+	}
+	if err := s.userRepo.UpdateStatus(userID, model.UserStatusRejected); err != nil {
+		return fmt.Errorf("failed to update user status in db: %w", err)
 	}
 	return nil
 }
@@ -519,6 +612,8 @@ func (s *UserService) GetUserIDByKcID(ctx context.Context, kcUserID string) (uin
 }
 
 // DeactivateUser 사용자 계정 비활성화 (ACTIVE → INACTIVE)
+// DB ACTIVE 이면서 Keycloak 활성인(승인된) 사용자만 비활성화한다.
+// 탈퇴·탈퇴 신청·거절·승인 대기 사용자를 비활성화하면 재활성화로 ACTIVE 가 될 수 있어 막는다.
 func (s *UserService) DeactivateUser(ctx context.Context, userID uint, requestorKcID string) error {
 	user, err := s.userRepo.FindUserByID(userID)
 	if err != nil {
@@ -530,7 +625,17 @@ func (s *UserService) DeactivateUser(ctx context.Context, userID uint, requestor
 	if user.Status == model.UserStatusInactive {
 		return fmt.Errorf("user is already inactive")
 	}
-	ks := NewKeycloakService()
+	if user.Status != model.UserStatusActive {
+		return userStatusConflict("only active users can be deactivated (status: %s)", user.Status)
+	}
+	enabled, err := s.keycloakEnabled(ctx, user.KcId)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return userStatusConflict("user is pending approval and cannot be deactivated")
+	}
+	ks := s.keycloak()
 	if err := ks.DisableUser(ctx, user.KcId); err != nil {
 		return fmt.Errorf("failed to disable user in keycloak: %w", err)
 	}
@@ -549,7 +654,7 @@ func (s *UserService) ActivateUser(ctx context.Context, userID uint) error {
 	if user.Status != model.UserStatusInactive {
 		return fmt.Errorf("user is not inactive")
 	}
-	ks := NewKeycloakService()
+	ks := s.keycloak()
 	if err := ks.EnableUser(ctx, user.KcId); err != nil {
 		return fmt.Errorf("failed to enable user in keycloak: %w", err)
 	}

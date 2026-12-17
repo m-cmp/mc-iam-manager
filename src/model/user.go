@@ -10,6 +10,8 @@ const (
 	UserStatusInactive            UserStatus = "INACTIVE"
 	UserStatusWithdrawalRequested UserStatus = "WITHDRAWAL_REQUESTED"
 	UserStatusWithdrawn           UserStatus = "WITHDRAWN"
+	// UserStatusRejected 가입 승인 거절. Keycloak 은 비활성 그대로 두고 DB 에만 기록한다
+	UserStatusRejected UserStatus = "REJECTED"
 )
 
 // User 사용자 모델 (DB 테이블: mcmp_users)

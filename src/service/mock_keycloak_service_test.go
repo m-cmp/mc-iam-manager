@@ -141,3 +141,6 @@ func (m *mockKeycloakService) MigrateGroupIdentifier(ctx context.Context, oldNam
 func (m *mockKeycloakService) CheckSAMLClientConfig(ctx context.Context, clientID string) (string, error) {
 	return "", nil
 }
+func (m *mockKeycloakService) CheckSAMLClientExists(ctx context.Context, clientID string) (string, error) {
+	return "", nil
+}

@@ -17,6 +17,7 @@ package service
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/m-cmp/mc-iam-manager/config"
@@ -41,7 +42,8 @@ func initGormDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-// findCspRole DB에서 csp_type + auth_method에 맞는 첫 번째 활성 CspRole 반환 (없으면 skip)
+// findCspRole DB에서 csp_type + auth_method에 맞는 CspRole 중 id 가 가장 작은 것을 반환 (없으면 skip).
+// 같은 칸에 CspRole 이 여럿이면 선택이 바뀌지 않도록 id 순으로 고정하고, 고른 id 와 후보 수를 로그에 남긴다.
 func findCspRole(t *testing.T, db *gorm.DB, cspType string, authMethod model.AuthMethodType) *model.CspRole {
 	t.Helper()
 	var roles []model.CspRole
@@ -49,12 +51,14 @@ func findCspRole(t *testing.T, db *gorm.DB, cspType string, authMethod model.Aut
 		Joins("JOIN mcmp_csp_idp_configs ON mcmp_csp_idp_configs.id = mcmp_role_csp_roles.csp_idp_config_id").
 		Where("mcmp_role_csp_roles.csp_type = ? AND mcmp_csp_idp_configs.auth_method = ? AND mcmp_role_csp_roles.deleted_at IS NULL",
 			cspType, string(authMethod)).
+		Order("mcmp_role_csp_roles.id").
 		Find(&roles).Error
 	if err != nil || len(roles) == 0 {
 		t.Skipf("DB에 %s/%s CspRole 없음 — 건너뜁니다", cspType, authMethod)
 	}
 	r := roles[0]
-	if r.IdpIdentifier == "" || r.IamIdentifier == "" {
+	t.Logf("findCspRole %s/%s: CspRole id=%d (%s), 후보 %d개", cspType, authMethod, r.ID, r.Name, len(roles))
+	if authMethod != model.AuthMethodSecretKey && (r.IdpIdentifier == "" || r.IamIdentifier == "") {
 		t.Skipf("CspRole(id=%d) IdpIdentifier 또는 IamIdentifier 미설정 — 건너뜁니다", r.ID)
 	}
 	return &r
@@ -119,14 +123,14 @@ func TestIntegrationCred_AWS_SAML(t *testing.T) {
 
 	providerArn := cspRole.IdpIdentifier
 	roleArn := cspRole.IamIdentifier
-	samlClientID := envOrDefault("TEST_KC_SAML_CLIENT_ID", "urn:amazon:webservices")
-	if v, ok := cspRole.ExtendedConfig["saml_client_id"].(string); ok && v != "" {
-		samlClientID = v
-	}
+	// 발급 디스패처와 같은 함수로 SAML 클라이언트와 발급 방식을 정한다.
+	// 소속 IdP Config 에 saml_client_id 가 있으면 서비스 계정 방식(mciam-saml-issue 교환), 없으면 password grant.
+	samlClientID, err := userSamlClientID(cspRole)
+	require.NoError(t, err, "CspRole(id=%d) 의 사용자용 saml_client_id", cspRole.ID)
+	t.Logf("AWS SAML: saml_client_id=%s, service account=%t", samlClientID, samlIssueByServiceAccount(cspRole))
 	ctx := context.Background()
 
-	kcSvc := NewKeycloakService()
-	assertion, err := kcSvc.GetSamlAssertionByServiceAccount(ctx, samlClientID)
+	assertion, err := issueAwsSamlAssertion(ctx, cspRole, samlClientID, NewKeycloakService(), nil)
 	require.NoError(t, err, "Keycloak SAML assertion 발급 실패")
 	require.NotEmpty(t, assertion)
 	t.Logf("KC SAML assertion len=%d", len(assertion))
@@ -153,11 +157,11 @@ func TestIntegrationCred_GCP_SAML(t *testing.T) {
 
 	wifProvider := cspRole.IdpIdentifier
 	saEmail := cspRole.IamIdentifier
-	samlClientID := wifProvider
-	if v, ok := cspRole.ExtendedConfig["saml_client_id"].(string); ok && v != "" {
-		samlClientID = v
-	}
 	ctx := context.Background()
+
+	// 발급과 같은 사전 체크: saml_client_id 필수(WIF provider 로 대신하지 않음), Keycloak SAML 클라이언트 존재
+	samlClientID, err := NewCspCredentialService(db).samlPrecheck(ctx, "gcp", cspRole)
+	require.NoError(t, err, "GCP SAML 사전 체크 실패")
 
 	kcSvc := NewKeycloakService()
 	assertion, err := kcSvc.GetSamlAssertionByServiceAccount(ctx, samlClientID)
@@ -172,6 +176,33 @@ func TestIntegrationCred_GCP_SAML(t *testing.T) {
 	assert.NotEmpty(t, cred.AccessToken)
 	assert.Equal(t, "gcp", cred.CspType)
 	t.Logf("GCP SAML cred: TokenType=%s Expiration=%s (CspRole id=%d)", cred.TokenType, cred.Expiration, cspRole.ID)
+}
+
+// ── GCP OIDC ─────────────────────────────────────────────────────────────────
+
+// TestIntegrationCred_GCP_OIDC DB에서 GCP OIDC CspRole 조회 → WIF STS(jwt) + 서비스 계정 토큰
+func TestIntegrationCred_GCP_OIDC(t *testing.T) {
+	skipIfNotIntegration(t)
+	initKCForCred(t)
+	db := initGormDB(t)
+	cspRole := findCspRole(t, db, "gcp", model.AuthMethodOIDC)
+
+	wifProvider := cspRole.IdpIdentifier
+	saEmail := cspRole.IamIdentifier
+	ctx := context.Background()
+
+	kcSvc := NewKeycloakService()
+	jwt, err := kcSvc.GetImpersonationTokenByServiceAccount(ctx)
+	require.NoError(t, err, "Keycloak OIDC 토큰 발급 실패")
+	require.NotEmpty(t, jwt.IDToken, "GCP WIF 는 ID Token 이 필요하다")
+
+	gcpSvc := NewGcpCredentialService()
+	cred, err := gcpSvc.ExchangeTokenAndImpersonate(ctx, wifProvider, saEmail, jwt.IDToken, "jwt")
+	require.NoError(t, err, "GCP WIF OIDC 토큰 교환 실패")
+
+	assert.NotEmpty(t, cred.AccessToken)
+	assert.Equal(t, "gcp", cred.CspType)
+	t.Logf("GCP OIDC cred: TokenType=%s Expiration=%s (CspRole id=%d)", cred.TokenType, cred.Expiration, cspRole.ID)
 }
 
 // ── Alibaba SAML ──────────────────────────────────────────────────────────────
@@ -298,11 +329,6 @@ func TestIntegrationCred_Tencent_SAML(t *testing.T) {
 	if cspRole.CspIdpConfig == nil {
 		t.Skip("Tencent CspRole에 CspIdpConfig 없음 — 건너뜁니다")
 	}
-	secretID := cspRole.CspIdpConfig.Config["secret_id"]
-	secretKey := cspRole.CspIdpConfig.Config["secret_key"]
-	if secretID == "" || secretKey == "" {
-		t.Skipf("CspIdpConfig(id=%d) secret_id 또는 secret_key 미설정 — 건너뜁니다", cspRole.CspIdpConfig.ID)
-	}
 	roleArn := cspRole.IamIdentifier
 	principalArn := cspRole.IdpIdentifier
 	samlClientID := principalArn
@@ -318,7 +344,7 @@ func TestIntegrationCred_Tencent_SAML(t *testing.T) {
 	t.Logf("KC SAML assertion len=%d", len(assertion))
 
 	tencentSvc := NewTencentCredentialService()
-	cred, err := tencentSvc.AssumeRoleWithSAML(ctx, secretID, secretKey, roleArn, principalArn, assertion, "ap-guangzhou")
+	cred, err := tencentSvc.AssumeRoleWithSAML(ctx, roleArn, principalArn, assertion, "ap-guangzhou")
 	require.NoError(t, err, "Tencent AssumeRoleWithSAML 실패")
 
 	assert.NotEmpty(t, cred.AccessKeyId)
@@ -326,6 +352,40 @@ func TestIntegrationCred_Tencent_SAML(t *testing.T) {
 	assert.NotEmpty(t, cred.SessionToken)
 	assert.Equal(t, "tencent", cred.CspType)
 	t.Logf("Tencent SAML cred: AccessKeyId=%s Expiration=%s (CspRole id=%d)", cred.AccessKeyId, cred.Expiration, cspRole.ID)
+}
+
+// ── Tencent OIDC ──────────────────────────────────────────────────────────────
+
+// TestIntegrationCred_Tencent_OIDC DB에서 Tencent OIDC CspRole 조회 → AssumeRoleWithWebIdentity.
+// 장기 API 키(secret_id/secret_key) 없이 Authorization: SKIP 으로 호출한다.
+func TestIntegrationCred_Tencent_OIDC(t *testing.T) {
+	skipIfNotIntegration(t)
+	initKCForCred(t)
+	db := initGormDB(t)
+	cspRole := findCspRole(t, db, "tencent", model.AuthMethodOIDC)
+
+	roleArn := cspRole.IamIdentifier
+	// 발급 코드와 같이 IdpIdentifier(qcs::cam::uin/{uin}:oidc-provider/{name})의 마지막 Name 을 ProviderId 로 쓴다
+	providerName := cspRole.IdpIdentifier
+	if idx := strings.LastIndex(providerName, "/"); idx != -1 {
+		providerName = providerName[idx+1:]
+	}
+	ctx := context.Background()
+
+	kcSvc := NewKeycloakService()
+	jwt, err := kcSvc.GetImpersonationTokenByServiceAccount(ctx)
+	require.NoError(t, err, "Keycloak OIDC 토큰 발급 실패")
+	require.NotEmpty(t, jwt.IDToken, "Tencent STS 는 ID Token 이 필요하다")
+
+	tencentSvc := NewTencentCredentialService()
+	cred, err := tencentSvc.AssumeRoleWithWebIdentity(ctx, roleArn, providerName, jwt.IDToken, "ap-seoul")
+	require.NoError(t, err, "Tencent AssumeRoleWithWebIdentity 실패")
+
+	assert.NotEmpty(t, cred.AccessKeyId)
+	assert.NotEmpty(t, cred.SecretAccessKey)
+	assert.NotEmpty(t, cred.SessionToken)
+	assert.Equal(t, "tencent", cred.CspType)
+	t.Logf("Tencent OIDC cred: Expiration=%s (CspRole id=%d)", cred.Expiration, cspRole.ID)
 }
 
 // ── IBM OIDC ──────────────────────────────────────────────────────────────────
@@ -360,3 +420,38 @@ func TestIntegrationCred_IBM_OIDC(t *testing.T) {
 	assert.Equal(t, "ibm", cred.CspType)
 	t.Logf("IBM OIDC cred: TokenType=%s Expiration=%s (CspRole id=%d)", cred.TokenType, cred.Expiration, cspRole.ID)
 }
+
+// ── SECRET_KEY ────────────────────────────────────────────────────────────────
+
+// integrationSecretKey DB 에서 cspType 의 SECRET_KEY CspRole 을 찾아 저장된 Config 로 응답을 만든다 (없으면 skip).
+// 응답에는 CSP 고유 credential(키 이름은 cb-tumblebug credential 키)과 authMethod 판단용 값이 들어 있어야 한다
+func integrationSecretKey(t *testing.T, cspType string) *model.CspCredentialResponse {
+	t.Helper()
+	skipIfNotIntegration(t)
+	db := initGormDB(t)
+	cspRole := findCspRole(t, db, cspType, model.AuthMethodSecretKey)
+	cred, err := getSecretKeyCredentials(cspType, cspRole.CspIdpConfig, "")
+	require.NoError(t, err, "SECRET_KEY Config(CspRole id=%d) 가 %s 형식이 아님", cspRole.ID, cspType)
+	assert.Equal(t, cspType, cred.CspType)
+	for _, k := range secretKeyRequiredConfigKeys(cspType) {
+		assert.NotEmpty(t, cspRole.CspIdpConfig.Config[k], k)
+	}
+	assert.NotEmpty(t, cred.Credential)
+	t.Logf("%s SECRET_KEY credential keys=%d (CspRole id=%d)", cspType, len(cred.Credential), cspRole.ID)
+	return cred
+}
+
+// TestIntegrationCred_AWS_SecretKey 저장된 키로 실제 GetCallerIdentity 까지 확인
+func TestIntegrationCred_AWS_SecretKey(t *testing.T) {
+	cred := integrationSecretKey(t, "aws")
+	detail, err := NewAwsCredentialService().CheckCallerIdentity(context.Background(), cred.AccessKeyId, cred.SecretAccessKey, "ap-northeast-2")
+	require.NoError(t, err, "AWS GetCallerIdentity 실패")
+	t.Logf("AWS SECRET_KEY: %s", detail)
+}
+
+func TestIntegrationCred_Alibaba_SecretKey(t *testing.T) { integrationSecretKey(t, "alibaba") }
+func TestIntegrationCred_Tencent_SecretKey(t *testing.T) { integrationSecretKey(t, "tencent") }
+func TestIntegrationCred_NCP_SecretKey(t *testing.T)     { integrationSecretKey(t, "ncp") }
+func TestIntegrationCred_NHN_SecretKey(t *testing.T)     { integrationSecretKey(t, "nhn") }
+func TestIntegrationCred_GCP_SecretKey(t *testing.T)     { integrationSecretKey(t, "gcp") }
+func TestIntegrationCred_Azure_SecretKey(t *testing.T)   { integrationSecretKey(t, "azure") }

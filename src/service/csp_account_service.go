@@ -382,9 +382,10 @@ func (s *CspAccountService) validateAWSRole(ctx context.Context, role *model.Csp
 func (s *CspAccountService) validateGenericRole(ctx context.Context, role *model.CspRole, result *model.CspAccountValidationResult) {
 	cfg := role.CspIdpConfig
 	if cfg.AuthMethod == model.AuthMethodSecretKey {
-		if cfg.GetAccessKeyID() == "" || cfg.GetSecretAccessKey() == "" {
+		// CSP 별 필수 키 (발급·저장·readiness 와 같은 정의)
+		if err := validateSecretKeyConfig(role.CspType, cfg.Config); err != nil {
 			result.Valid = false
-			result.Error = "access_key_id or secret_access_key is empty in CspIdpConfig"
+			result.Error = err.Error()
 			return
 		}
 		result.Valid = true

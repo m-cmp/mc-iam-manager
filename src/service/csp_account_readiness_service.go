@@ -99,7 +99,7 @@ type ReadinessOptions struct {
 // idpConfigRequiredKeys CSP·인증방식별 IdP Config 필수 config 키 (가이드 8-2)
 func idpConfigRequiredKeys(cspType string, method model.AuthMethodType) []string {
 	if method == model.AuthMethodSecretKey {
-		return []string{"access_key_id", "secret_access_key"}
+		return secretKeyRequiredConfigKeys(cspType)
 	}
 	if method != model.AuthMethodOIDC {
 		return nil
@@ -109,8 +109,6 @@ func idpConfigRequiredKeys(cspType string, method model.AuthMethodType) []string
 		return []string{"role_arn"}
 	case "alibaba":
 		return []string{"audience"}
-	case "tencent":
-		return []string{"secret_id", "secret_key"}
 	case "azure":
 		return []string{"tenant_id", "client_id"}
 	}
@@ -469,14 +467,17 @@ func evaluateCspRole(role *model.CspRole, account *model.CspAccount) model.CspRo
 	if role.Status != "created" {
 		problems = append(problems, fmt.Sprintf("status=%q (created 아님)", role.Status))
 	}
-	if strings.TrimSpace(role.IamIdentifier) == "" {
-		problems = append(problems, "IAM Identifier 비어 있음")
-	}
-	switch idp := strings.TrimSpace(role.IdpIdentifier); {
-	case idp == "":
-		problems = append(problems, "IDP Identifier 비어 있음")
-	case strings.Contains(idp, "notyet"):
-		problems = append(problems, "IDP Identifier 에 미설정 값(notyet) 포함 — 서버 환경변수 확인 후 Role 재등록")
+	// SECRET_KEY 는 저장된 키를 돌려줄 뿐 identifier 를 쓰지 않는다 (발급·매핑과 같은 규칙)
+	if method != model.AuthMethodSecretKey {
+		if strings.TrimSpace(role.IamIdentifier) == "" {
+			problems = append(problems, "IAM Identifier 비어 있음")
+		}
+		switch idp := strings.TrimSpace(role.IdpIdentifier); {
+		case idp == "":
+			problems = append(problems, "IDP Identifier 비어 있음")
+		case strings.Contains(idp, "notyet"):
+			problems = append(problems, "IDP Identifier 에 미설정 값(notyet) 포함 — 서버 환경변수 확인 후 Role 재등록")
+		}
 	}
 	if role.CspIdpConfigID != nil {
 		cfg := role.CspIdpConfig
@@ -491,7 +492,7 @@ func evaluateCspRole(role *model.CspRole, account *model.CspAccount) model.CspRo
 	} else {
 		switch account.CspType {
 		case "alibaba", "tencent", "azure":
-			// 이 CSP 들은 발급 시 연결된 IdP Config 의 config 키를 읽는다 (가이드 8-2)
+			// 이 CSP 들은 발급 인증방식을 연결된 IdP Config 에서 정한다(연결이 없을 때의 기본값 없음, aws·gcp·alibaba 만 OIDC 기본값)
 			problems = append(problems, "cspIdpConfigId 미연결")
 		}
 	}

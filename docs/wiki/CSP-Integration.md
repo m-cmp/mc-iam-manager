@@ -32,9 +32,9 @@ Key sources: [src/service/csp_credential_service.go](https://github.com/m-cmp/mc
 | `role_arn` | AWS role for connection test and for `/api/csp/iam` |
 | `audience` | Alibaba OIDC audience |
 | `tenant_id`, `client_id` | Azure OIDC federated credential |
-| `secret_id`, `secret_key` | Tencent STS request signing (OIDC and SAML) |
+| `secret_id`, `secret_key` | Not used. Tencent OIDC and SAML call STS without a signature (`Authorization: SKIP`), so no long-term API key is needed. Values in an existing config are ignored |
 | `profile_id` | IBM trusted profile |
-| `access_key_id`, `secret_access_key` | `SECRET_KEY` method |
+| `access_key_id`, `secret_access_key` and the other keys in [SECRET_KEY](#secret_key) | `SECRET_KEY` method (required keys depend on the CSP) |
 | `oidc_provider_arn`, `saml_provider_arn`, `issuer_url`, `metadata_url`, ... | Descriptive / test helpers |
 | `sts_endpoint` | Kept for reference. Not used for the address that is called (see [Endpoints](#endpoints)) |
 
@@ -44,7 +44,7 @@ From the dispatcher `GetTemporaryCredentials` in [src/service/csp_credential_ser
 
 | CSP | Temp credential via OIDC | via SAML | SECRET_KEY | Server-side IAM role create | Validate API (`/credentials/validate`) | Credential returned |
 |---|---|---|---|---|---|---|
-| AWS | STS `AssumeRoleWithWebIdentity` | STS `AssumeRoleWithSAML` | yes | yes (`mciam-` prefix, trust policy generated) | OIDC, SAML, SECRET_KEY | access key, secret, session token |
+| AWS | STS `AssumeRoleWithWebIdentity` | STS `AssumeRoleWithSAML` | no (cannot be saved; existing configs still issue) | yes (`mciam-` prefix, trust policy generated) | OIDC, SAML, SECRET_KEY | access key, secret, session token |
 | GCP | STS token exchange + `generateAccessToken` (WIF) | same, `saml2` subject | yes | no (DB record only) | OIDC | OAuth2 access token |
 | Alibaba | STS `AssumeRoleWithOIDC` | STS `AssumeRoleWithSAML` | yes | no | — | access key, secret, security token |
 | Azure | `login.microsoftonline.com` federated credential | — | yes | no | — | ARM access token |
@@ -53,6 +53,30 @@ From the dispatcher `GetTemporaryCredentials` in [src/service/csp_credential_ser
 | NCP, NHN, KT, OpenStack | — | — | yes | no | — | static keys |
 
 When the CSP role has no linked `CspIdpConfig`, AWS, GCP and Alibaba default to OIDC; others then fail with `unsupported auth method`.
+
+## SECRET_KEY
+
+`SECRET_KEY` returns a long-lived credential stored in the IdP config instead of calling an STS. The CSP role's IdP and IAM identifiers are not used and may be empty: mapping a `SECRET_KEY` CSP role to a workspace role does not require them, and readiness does not report them as missing.
+
+| CSP | Required `config` keys | Response `credential` keys |
+|---|---|---|
+| aws | **Cannot be saved** (aws uses OIDC or SAML). A config stored earlier uses `access_key_id`, `secret_access_key` | `aws_access_key_id`, `aws_secret_access_key` |
+| alibaba | `access_key_id`, `secret_access_key` | `AccessKeyId`, `AccessKeySecret` |
+| tencent | `access_key_id`, `secret_access_key` | `SecretId`, `SecretKey` |
+| ncp | `access_key_id`, `secret_access_key` | `ncloud_access_key`, `ncloud_secret_key` |
+| gcp | `service_account_key_json` (service account JSON key with `client_email`, `private_key`, `project_id`) | `client_id`, `client_email`, `private_key_id`, `private_key`, `project_id` |
+| azure | `tenant_id`, `client_id`, `client_secret`, `subscription_id` | `tenantId`, `clientId`, `clientSecret`, `subscriptionId` |
+| nhn | `identity_endpoint`, `username`, `password`, `domain_name`, `tenant_id` | `IdentityEndpoint`, `Username`, `Password`, `DomainName`, `TenantId` |
+| kt, openstack | `identity_endpoint`, `username`, `password`, `domain_name`, `project_id` | `IdentityEndpoint`, `Username`, `Password`, `DomainName`, `ProjectID` |
+| ibm | `access_key_id`, `secret_access_key` | none (only `accessKeyId`, `secretAccessKey`) |
+
+- The `credential` key names match the cb-tumblebug credential keys, so the values can be used as they are to register a connection.
+- The response has `longLived: true` and no `expiration` key, because a stored credential does not expire. OIDC and SAML responses carry `expiration` with the real expiry time and `longLived: false`.
+- Key-pair CSPs (aws, alibaba, tencent, ncp, ibm) also fill `accessKeyId` and `secretAccessKey` as before.
+- The same required keys are checked when an IdP config is created or its `config` is updated (400), in the CSP account readiness and validation, and when issuing (400 `invalid_request`).
+- **aws:** an aws `SECRET_KEY` IdP config cannot be created, and the `config` of an existing one cannot be updated (400 `aws does not use SECRET_KEY; use an OIDC or SAML IdP config for aws`). aws issues temporary credentials with OIDC or SAML. An aws `SECRET_KEY` config stored before this check still issues and is still checked by readiness; it can be deactivated, renamed or deleted. To allow aws `SECRET_KEY` again, clear `saveBlocked` of aws in `secretKeySpecs` ([src/service/secret_key_credential.go](https://github.com/m-cmp/mc-iam-manager/blob/main/src/service/secret_key_credential.go)).
+- Every temporary credential response has `authMethod` (`OIDC`, `SAML` or `SECRET_KEY`) and `longLived` (`true` only for `SECRET_KEY`; the `expiration` key is then omitted).
+- Stored values are not encrypted.
 
 ## Temporary Credential Issuance
 
@@ -82,7 +106,7 @@ sequenceDiagram
         KC-->>IAM: SAML assertion, wrapped as SAMLResponse
         IAM->>STS: AssumeRoleWithSAML
     else SECRET_KEY
-        IAM->>DB: access_key_id and secret_access_key from CspIdpConfig
+        IAM->>DB: the CSP's SECRET_KEY keys from CspIdpConfig
     end
     STS-->>IAM: temporary credentials
     IAM-->>C: CspCredentialResponse
@@ -93,7 +117,8 @@ Details:
 - **Authorization** is decided by mc-iam-manager (workspace role → CSP role mapping). The token presented to the CSP is a **service-account token** of the OIDC client (`MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME` / `MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_SECRET`, `client_credentials`), not the end user's token ([src/service/keycloak_service.go](https://github.com/m-cmp/mc-iam-manager/blob/main/src/service/keycloak_service.go) `GetImpersonationTokenByServiceAccount`). AWS records the user in the role session name `mciam-<kcUserId>-<unix>` (OIDC). For SAML the session name comes from the assertion's `RoleSessionName`, which is the platform admin account because the assertion is built from that session.
 - GCP, Alibaba and Tencent receive the **ID token** (single `aud`); AWS, Azure and IBM receive the access token.
 - **SAML** (AWS accounts whose IdP config has `saml_client_id` use a Keycloak service account instead; see [AWS SAML-only Accounts](AWS-SAML-Only-Accounts)) uses a password grant with `MC_IAM_MANAGER_PLATFORMADMIN_ID` / `MC_IAM_MANAGER_PLATFORMADMIN_PASSWORD` to obtain a user session, then RFC 8693 token exchange to `urn:ietf:params:oauth:token-type:saml2` (`GetSamlAssertionByServiceAccount`). The Keycloak OIDC client needs token-exchange permission for the SAML client.
-- For AWS and Alibaba SAML the CSP role must have `extended_config.saml_client_id` (the Keycloak SAML client id, e.g. `urn:amazon:webservices`); otherwise the call fails (the error message quotes `SAML_CLIENT_ID_AWS` / `SAML_CLIENT_ID_ALIBABA` only as an example value). GCP and Tencent SAML fall back to `idp_identifier` as the audience.
+- For AWS, GCP, Alibaba and Tencent SAML the CSP role must have `extended_config.saml_client_id` (the Keycloak SAML client id, e.g. `urn:amazon:webservices`); otherwise the call fails with **400 `invalid_request`** (the error message quotes `SAML_CLIENT_ID_AWS` / `SAML_CLIENT_ID_ALIBABA` only as an example value). The `idp_identifier` is not used in its place. AWS also reads `saml_client_id` from the linked IdP config (see [AWS SAML-only Accounts](AWS-SAML-Only-Accounts)).
+- GCP, Alibaba and Tencent SAML pre-checks before STS: `saml_client_id` present, and the Keycloak SAML client present (for Alibaba and Tencent also a Role attribute mapper; GCP does not pass a role in the assertion). When Keycloak confirms the client (or mapper) is missing the request fails with **400 `invalid_request`**; when Keycloak cannot be checked it fails with 500. The Alibaba SAML provider itself is not checked (there is no lookup without management credentials).
 - AWS SAML pre-checks before STS: `saml_client_id` present, Keycloak SAML client present, and the SAML provider exists in AWS (checked with the management credentials). If the provider that will be used (the CSP role `idp_identifier`) does not exist, the request fails with **400 `invalid_request`** and STS is not called; other lookup failures (for example AccessDenied) only log a warning.
 - Tencent uses the provider **name** (the part after the last `/` of `idp_identifier`) as `ProviderId`.
 - Region: see [Region](#region).
@@ -187,6 +212,36 @@ The issue and validate APIs take an optional `region`. The region is decided in 
 3. In mc-iam-manager: create the CSP account and the IdP config (AWS OIDC `config`: `role_arn` = management role, `oidc_provider_arn`, `audience`), then the CSP role (AWS: created or registered by mc-iam-manager; others: with `idpIdentifier`, `iamIdentifier`, `cspIdpConfigId`, and `extendedConfig.saml_client_id` for SAML), attach policies, and map workspace roles to it.
 
 Step-by-step (Korean): [CSP 임시자격증명 설정·발급 절차](CSP-Temporary-Credential-Guide-ko).
+
+Per CSP and auth method (Korean). Each page covers the CSP side, the Keycloak side, the mc-iam-manager side, how to check, and common errors:
+
+| CSP | OIDC | SAML | SECRET_KEY |
+|---|---|---|---|
+| AWS | [CSP-Setup-AWS-OIDC-ko](CSP-Setup-AWS-OIDC-ko) | [CSP-Setup-AWS-SAML-ko](CSP-Setup-AWS-SAML-ko) (service account method) | not allowed (use OIDC or SAML) |
+| GCP | [CSP-Setup-GCP-OIDC-ko](CSP-Setup-GCP-OIDC-ko) | [CSP-Setup-GCP-SAML-ko](CSP-Setup-GCP-SAML-ko) | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| Azure | [CSP-Setup-Azure-OIDC-ko](CSP-Setup-Azure-OIDC-ko) | — (not supported by Azure) | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| Alibaba | [CSP-Setup-Alibaba-OIDC-ko](CSP-Setup-Alibaba-OIDC-ko) | [CSP-Setup-Alibaba-SAML-ko](CSP-Setup-Alibaba-SAML-ko) | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| Tencent | [CSP-Setup-Tencent-OIDC-ko](CSP-Setup-Tencent-OIDC-ko) | [CSP-Setup-Tencent-SAML-ko](CSP-Setup-Tencent-SAML-ko) | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| NCP, NHN | — | — | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) |
+| KT, OpenStack | — | — | [CSP-Setup-SecretKey-ko](CSP-Setup-SecretKey-ko) (not verified with a real account) |
+
+Values that break silently:
+
+- Alibaba OIDC fingerprint: register the SHA1 of the **last** certificate in the issuer's TLS chain, not the server certificate. A server certificate fingerprint stops matching when the certificate is renewed (`PublicKeyFingerprintMismatch`).
+- SAML providers (AWS, GCP, Alibaba, Tencent) hold a copy of the Keycloak realm signing certificate, and the Tencent OIDC IdentityKey holds a copy of the realm JWKS. Upload them again after a Keycloak key change or reinstall.
+- Alibaba SAML: the Keycloak SAML client ID must be `urn:alibaba:cloudcomputing`, and GCP SAML: the full WIF provider resource name (the client ID is the assertion audience).
+
+### After a Keycloak reinstall or key change
+
+A reinstall (or recreating the realm or the OIDC client) changes values that are copied into CSP settings. Issuance then fails at the CSP even though nothing changed in mc-iam-manager. Check each item:
+
+| Keycloak value that changes | How to read the new value | Where it is copied | What to do |
+|---|---|---|---|
+| Service account `sub` of `MC_IAM_MANAGER_KEYCLOAK_OIDC_CLIENT_NAME` (changes when the client is recreated) | `sub` of a `client_credentials` token | GCP: WIF principal binding `…/subject/<sub>` on the service account. Azure: federated credential `subject` | Add the binding for the new `sub` ([GCP OIDC](CSP-Setup-GCP-OIDC-ko)); update the federated credential subject ([Azure OIDC](CSP-Setup-Azure-OIDC-ko)) |
+| Realm SAML signing certificate | `<issuer>/protocol/saml/descriptor` | SAML provider metadata in AWS, GCP, Alibaba, Tencent | Upload the descriptor again. GCP needs a two-step update ([GCP SAML](CSP-Setup-GCP-SAML-ko)) |
+| Realm signing key (JWKS `kid`) | `<issuer>/protocol/openid-connect/certs` | Tencent OIDC IdentityKey (a static copy) | Register the JWKS again ([Tencent OIDC](CSP-Setup-Tencent-OIDC-ko)). AWS, GCP, Alibaba and Azure read the JWKS from the issuer |
+| Keycloak SAML clients and token-exchange policies (lost on reinstall) | Keycloak admin console | — | Run `POST /api/setup/keycloak-saml` for AWS SAML; recreate the GCP, Alibaba and Tencent SAML clients by hand |
+| Issuer URL or TLS chain (domain or certificate authority change) | `<issuer>/.well-known/openid-configuration`, `openssl s_client -showcerts` | OIDC providers (issuer), Alibaba OIDC fingerprint | Update the issuer; add the new last-in-chain fingerprint ([Alibaba OIDC](CSP-Setup-Alibaba-OIDC-ko)) |
 
 ## Environment Variables
 
