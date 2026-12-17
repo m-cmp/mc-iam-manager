@@ -260,13 +260,10 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 				exchangeHint = "(2) POST /api/setup/keycloak-saml 로 사용자용 교환 클라이언트(" + SamlExchangeClientIssue + ")·교환 policy 확인"
 			}
 
-			// Check 2: Keycloak — SAML 클라이언트 존재 확인
-			if _, err := s.keycloakService.CheckSAMLClientConfig(ctx, samlClientAudience); err != nil {
-				return nil, fmt.Errorf("[설정 누락: Keycloak] SAML 클라이언트 '%s' 확인 실패: %w. "+
-					"조치: (1) Keycloak Clients에서 '%s' SAML 클라이언트 등록 %s",
-					samlClientAudience, err, samlClientAudience, exchangeHint)
+			// Check 2: Keycloak — SAML 클라이언트·Role mapper 확인
+			if err := s.checkKeycloakSamlClient(ctx, "aws", samlClientAudience, exchangeHint); err != nil {
+				return nil, err
 			}
-			log.Printf("[CSP_CREDENTIAL] Check 2 PASS: Keycloak SAML client '%s' 확인", samlClientAudience)
 
 			// Check 3: CSP — AWS SAML Provider 존재 확인 (관리용 자격증명)
 			//   - 발급에 쓸 provider 가 AWS 에 없으면(NoSuchEntity) 중단: AssumeRoleWithSAML 이 항상 실패한다
@@ -315,9 +312,10 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 			// ID Token(aud=OIDC 클라이언트 ID)을 사용해야 한다 — Alibaba OIDC(OI-1)와 동일한 이유.
 			return s.gcpCredService.ExchangeTokenAndImpersonate(ctx, idpArn, roleArn, impersonationToken.IDToken, "jwt")
 		case model.AuthMethodSAML:
-			samlClientAudience := idpArn
-			if extConfig, ok := targetCspRole.ExtendedConfig["saml_client_id"].(string); ok && extConfig != "" {
-				samlClientAudience = extConfig
+			// 사전 체크: saml_client_id 필수(IdP 리소스명으로 대신하지 않음), Keycloak SAML 클라이언트 존재
+			samlClientAudience, err := s.samlPrecheck(ctx, "gcp", targetCspRole)
+			if err != nil {
+				return nil, err
 			}
 			samlAssertion, err := s.keycloakService.GetSamlAssertionByServiceAccount(ctx, samlClientAudience)
 			if err != nil {
@@ -352,27 +350,15 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 			return s.alibabaCredService.AssumeRoleWithOIDC(ctx, idpArn, roleArn, oidcToken, region, audience)
 		case model.AuthMethodSAML:
 			// === 사전 체크 게이트: DB / Keycloak / CSP 설정 상태 확인 ===
-
-			// Check 1: DB — extended_config.saml_client_id 등록 여부
-			samlClientAudience := idpArn
-			if extConfig, ok := targetCspRole.ExtendedConfig["saml_client_id"].(string); ok && extConfig != "" {
-				samlClientAudience = extConfig
-			} else {
-				return nil, samlClientIDMissingError(targetCspRole.ID, "alibaba")
+			// Check 1·2: saml_client_id 필수, Keycloak SAML 클라이언트·Role mapper
+			samlClientAudience, err := s.samlPrecheck(ctx, "alibaba", targetCspRole)
+			if err != nil {
+				return nil, err
 			}
-			log.Printf("[CSP_CREDENTIAL] Check 1 PASS: saml_client_id=%s (CspRole %d)", samlClientAudience, targetCspRole.ID)
 
-			// Check 2: Keycloak — SAML 클라이언트 존재 확인
-			if _, err := s.keycloakService.CheckSAMLClientConfig(ctx, samlClientAudience); err != nil {
-				return nil, fmt.Errorf("[설정 누락: Keycloak] SAML 클라이언트 '%s' 확인 실패: %w. "+
-					"조치: (1) Keycloak Clients에서 '%s' SAML 클라이언트 등록 "+
-					"(2) token-exchange permission에서 mciam-oidc-Client policy 연결",
-					samlClientAudience, err, samlClientAudience)
-			}
-			log.Printf("[CSP_CREDENTIAL] Check 2 PASS: Keycloak SAML client '%s' 확인", samlClientAudience)
-
-			// Check 3: CSP — Alibaba SAML Provider 존재 확인 (미구현 시 경고 로그 후 진행)
-			log.Printf("[CSP_CREDENTIAL] Check 3 SKIP: Alibaba SAML Provider 확인 미구현 — idpArn=%s", idpArn)
+			// Check 3: CSP — Alibaba SAML Provider 존재는 확인하지 않는다. RAM GetSAMLProvider 는 서명된(관리용 자격증명) 호출이라
+			// 관리용 자격증명이 없는 이 경로에서는 부를 수 없다. provider 가 없으면 STS 가 오류를 돌려준다
+			log.Printf("[CSP_CREDENTIAL] Check 3 WARN: Alibaba SAML Provider 존재는 확인하지 않음(관리용 자격증명 없이 조회할 API 없음) — idpArn=%s", idpArn)
 
 			// 모든 체크 통과 — SAML Assertion 발급 및 STS 호출
 			samlAssertion, err := s.keycloakService.GetSamlAssertionByServiceAccount(ctx, samlClientAudience)
@@ -437,6 +423,11 @@ func (s *CspCredentialService) GetTemporaryCredentials(ctx context.Context, user
 			samlClientAudience := idpArn
 			if extConfig, ok := targetCspRole.ExtendedConfig["saml_client_id"].(string); ok && extConfig != "" {
 				samlClientAudience = extConfig
+			}
+			// 사전 체크: saml_client_id 필수(위의 IdP ARN 대체는 쓰지 않음), Keycloak SAML 클라이언트·Role mapper
+			var err error
+			if samlClientAudience, err = s.samlPrecheck(ctx, "tencent", targetCspRole); err != nil {
+				return nil, err
 			}
 			samlAssertion, err := s.keycloakService.GetSamlAssertionByServiceAccount(ctx, samlClientAudience)
 			if err != nil {
@@ -591,3 +582,39 @@ func samlClientIDMissingError(cspRoleID uint, cspType string) error {
 
 // awsSamlClientIDExample AWS SAML 의 Keycloak SAML 클라이언트 ID (assertion Audience). 안내 문구에만 쓴다
 const awsSamlClientIDExample = "urn:amazon:webservices"
+
+// samlDefaultExchangeHint Keycloak SAML 클라이언트 확인 실패 시 함께 알리는 교환 권한 조치
+const samlDefaultExchangeHint = "(2) token-exchange permission에서 mciam-oidc-Client policy 연결"
+
+// samlPrecheck gcp·alibaba·tencent SAML 발급 사전 체크.
+//   - Check 1: CspRole extendedConfig.saml_client_id 필수 (IdP identifier 로 대신하지 않는다)
+//   - Check 2: Keycloak 에 그 SAML 클라이언트가 있는지(gcp 는 존재만, 그 밖은 Role attribute mapper 까지)
+//
+// aws 는 saml_client_id 를 소속 IdP Config 에서도 읽고 서비스 계정 방식 확인이 있어 Check 1 이 다르다(Check 2 는 같은 함수).
+func (s *CspCredentialService) samlPrecheck(ctx context.Context, cspType string, role *model.CspRole) (string, error) {
+	audience, _ := role.ExtendedConfig["saml_client_id"].(string)
+	audience = strings.TrimSpace(audience)
+	if audience == "" {
+		return "", samlClientIDMissingError(role.ID, cspType)
+	}
+	log.Printf("[CSP_CREDENTIAL] Check 1 PASS: saml_client_id=%s (CspRole %d)", audience, role.ID)
+	if err := s.checkKeycloakSamlClient(ctx, cspType, audience, samlDefaultExchangeHint); err != nil {
+		return "", err
+	}
+	return audience, nil
+}
+
+// checkKeycloakSamlClient SAML 사전 체크 Check 2. Role 을 SAML 속성으로 넘기지 않는 gcp 는 클라이언트 존재만 확인한다
+func (s *CspCredentialService) checkKeycloakSamlClient(ctx context.Context, cspType, audience, exchangeHint string) error {
+	check := s.keycloakService.CheckSAMLClientConfig
+	if cspType == "gcp" {
+		check = s.keycloakService.CheckSAMLClientExists
+	}
+	if _, err := check(ctx, audience); err != nil {
+		return fmt.Errorf("[설정 누락: Keycloak] SAML 클라이언트 '%s' 확인 실패: %w. "+
+			"조치: (1) Keycloak Clients에서 '%s' SAML 클라이언트 등록 %s",
+			audience, err, audience, exchangeHint)
+	}
+	log.Printf("[CSP_CREDENTIAL] Check 2 PASS: Keycloak SAML client '%s' 확인", audience)
+	return nil
+}

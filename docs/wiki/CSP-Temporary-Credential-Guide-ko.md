@@ -666,7 +666,7 @@ AWS OIDC 6단계: ① DB 매핑 조회 ② CspRole 설정 확인 ③ Keycloak OI
 | AWS `InvalidIdentityToken` / `Not authorized to perform sts:AssumeRoleWithWebIdentity` (발급 시) | 사용자용 Role 신뢰 정책의 Provider·`aud`가 틀림, 또는 Provider Audience에 `<OIDC_CLIENT>` 없음 | 7-5 점검 후 재동기화, 2단계 Audiences 확인 |
 | `/api/csp/iam/roles` POST·PUT·DELETE 400 | 신뢰 정책을 통째로 덮어쓰던 API라 쓰기를 막음 | Role 생성은 5-1, 신뢰 정책은 7-5 재동기화 |
 | `unsupported auth method` | CSP Role에 IdP Config가 연결되지 않음 (AWS·GCP·Alibaba 외 CSP는 기본 인증방식이 없음) | 5-3 |
-| 400 `invalid_request`, `[설정 누락: DB] ... saml_client_id 미등록` | AWS·Alibaba SAML인데 `extendedConfig.saml_client_id` 없음 | 5-3 |
+| 400 `invalid_request`, `[설정 누락: DB] ... saml_client_id 미등록` | AWS·GCP·Alibaba·Tencent SAML인데 `extendedConfig.saml_client_id` 없음 (GCP·Tencent 도 IdP Identifier 로 대신하지 않음) | 5-3 |
 
 ### 7-5. 준비 상태와 신뢰 정책 점검·재동기화 (❌ 화면 없음 → API로)
 

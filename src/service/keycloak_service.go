@@ -107,6 +107,8 @@ type KeycloakService interface {
 	MigrateGroupIdentifier(ctx context.Context, oldName, newName string) error
 	// CheckSAMLClientConfig Keycloak SAML 클라이언트 존재 및 protocol mapper 구성 확인
 	CheckSAMLClientConfig(ctx context.Context, clientID string) (string, error)
+	// CheckSAMLClientExists Keycloak SAML 클라이언트 존재만 확인 (Role attribute mapper 를 쓰지 않는 CSP 용, 예: gcp)
+	CheckSAMLClientExists(ctx context.Context, clientID string) (string, error)
 }
 
 // keycloakService is now stateless, methods directly use config.KC
@@ -2249,6 +2251,16 @@ type kcClientForService struct {
 // 정상 응답에서 클라이언트나 mapper 가 없는 것을 확인했을 때만 ErrSAMLConfigMissing 이다.
 // 로그인·조회 실패와 잘못된 응답(배열이 아님, null, 필요한 값 없음)은 일반 오류다.
 func (s *keycloakService) CheckSAMLClientConfig(ctx context.Context, clientID string) (string, error) {
+	return checkSAMLClient(ctx, clientID, true)
+}
+
+// CheckSAMLClientExists Keycloak SAML 클라이언트가 있는지만 확인한다. 오류 구분은 CheckSAMLClientConfig 와 같다
+// (정상 응답에서 클라이언트가 없는 것을 확인했을 때만 ErrSAMLConfigMissing)
+func (s *keycloakService) CheckSAMLClientExists(ctx context.Context, clientID string) (string, error) {
+	return checkSAMLClient(ctx, clientID, false)
+}
+
+func checkSAMLClient(ctx context.Context, clientID string, requireRoleMapper bool) (string, error) {
 	adminToken, err := config.KC.LoginAdmin(ctx)
 	if err != nil {
 		return "", fmt.Errorf("Keycloak admin 로그인 실패: %v", err)
@@ -2288,6 +2300,9 @@ func (s *keycloakService) CheckSAMLClientConfig(ctx context.Context, clientID st
 	kcClientID := client.ID
 	if kcClientID == "" {
 		return "", fmt.Errorf("SAML 클라이언트 ID 파싱 실패")
+	}
+	if !requireRoleMapper {
+		return fmt.Sprintf("클라이언트 '%s' 존재", clientID), nil
 	}
 
 	// 2. Protocol mappers 확인

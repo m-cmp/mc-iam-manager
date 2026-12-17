@@ -154,11 +154,11 @@ func TestIntegrationCred_GCP_SAML(t *testing.T) {
 
 	wifProvider := cspRole.IdpIdentifier
 	saEmail := cspRole.IamIdentifier
-	samlClientID := wifProvider
-	if v, ok := cspRole.ExtendedConfig["saml_client_id"].(string); ok && v != "" {
-		samlClientID = v
-	}
 	ctx := context.Background()
+
+	// 발급과 같은 사전 체크: saml_client_id 필수(WIF provider 로 대신하지 않음), Keycloak SAML 클라이언트 존재
+	samlClientID, err := NewCspCredentialService(db).samlPrecheck(ctx, "gcp", cspRole)
+	require.NoError(t, err, "GCP SAML 사전 체크 실패")
 
 	kcSvc := NewKeycloakService()
 	assertion, err := kcSvc.GetSamlAssertionByServiceAccount(ctx, samlClientID)
@@ -173,6 +173,33 @@ func TestIntegrationCred_GCP_SAML(t *testing.T) {
 	assert.NotEmpty(t, cred.AccessToken)
 	assert.Equal(t, "gcp", cred.CspType)
 	t.Logf("GCP SAML cred: TokenType=%s Expiration=%s (CspRole id=%d)", cred.TokenType, cred.Expiration, cspRole.ID)
+}
+
+// ── GCP OIDC ─────────────────────────────────────────────────────────────────
+
+// TestIntegrationCred_GCP_OIDC DB에서 GCP OIDC CspRole 조회 → WIF STS(jwt) + 서비스 계정 토큰
+func TestIntegrationCred_GCP_OIDC(t *testing.T) {
+	skipIfNotIntegration(t)
+	initKCForCred(t)
+	db := initGormDB(t)
+	cspRole := findCspRole(t, db, "gcp", model.AuthMethodOIDC)
+
+	wifProvider := cspRole.IdpIdentifier
+	saEmail := cspRole.IamIdentifier
+	ctx := context.Background()
+
+	kcSvc := NewKeycloakService()
+	jwt, err := kcSvc.GetImpersonationTokenByServiceAccount(ctx)
+	require.NoError(t, err, "Keycloak OIDC 토큰 발급 실패")
+	require.NotEmpty(t, jwt.IDToken, "GCP WIF 는 ID Token 이 필요하다")
+
+	gcpSvc := NewGcpCredentialService()
+	cred, err := gcpSvc.ExchangeTokenAndImpersonate(ctx, wifProvider, saEmail, jwt.IDToken, "jwt")
+	require.NoError(t, err, "GCP WIF OIDC 토큰 교환 실패")
+
+	assert.NotEmpty(t, cred.AccessToken)
+	assert.Equal(t, "gcp", cred.CspType)
+	t.Logf("GCP OIDC cred: TokenType=%s Expiration=%s (CspRole id=%d)", cred.TokenType, cred.Expiration, cspRole.ID)
 }
 
 // ── Alibaba SAML ──────────────────────────────────────────────────────────────
