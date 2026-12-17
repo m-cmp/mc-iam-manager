@@ -2,7 +2,7 @@
 
 Keycloak 을 Alibaba Cloud RAM 의 OIDC IdP 로 등록하고, mc-iam-manager 가 STS `AssumeRoleWithOIDC` 로 임시자격증명을 발급하게 하는 절차입니다.
 
-> **검증 상태:** 3·4절의 지문 절차(체인 마지막 인증서)는 원인 분석과 공식 문서로 정한 것이며, 이 절차로 다시 등록한 뒤의 발급 검증은 아직 하지 않았습니다. 나머지 단계는 실제 환경에서 확인했습니다.
+> **검증 상태:** 기존 Provider 에 체인 마지막 인증서 지문(2절)을 추가한 뒤 발급과 `GetCallerIdentity` 까지 실제 환경에서 확인했습니다.
 
 공통 단계(화면·API 호출 방법, 역할 매핑, 사용자 할당)는 [CSP 임시자격증명 설정·발급 절차](CSP-Temporary-Credential-Guide-ko)를 따릅니다. 이 문서는 Alibaba OIDC 에서 다른 부분만 적습니다.
 
