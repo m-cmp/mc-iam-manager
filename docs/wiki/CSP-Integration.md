@@ -188,6 +188,20 @@ The issue and validate APIs take an optional `region`. The region is decided in 
 
 Step-by-step (Korean): [CSP 임시자격증명 설정·발급 절차](CSP-Temporary-Credential-Guide-ko).
 
+Per CSP and auth method (Korean). Each page covers the CSP side, the Keycloak side, the mc-iam-manager side, how to check, and common errors:
+
+| CSP | OIDC | SAML |
+|---|---|---|
+| AWS | [CSP-Setup-AWS-OIDC-ko](CSP-Setup-AWS-OIDC-ko) | [CSP-Setup-AWS-SAML-ko](CSP-Setup-AWS-SAML-ko) (service account method) |
+| Alibaba | [CSP-Setup-Alibaba-OIDC-ko](CSP-Setup-Alibaba-OIDC-ko) | [CSP-Setup-Alibaba-SAML-ko](CSP-Setup-Alibaba-SAML-ko) |
+| Tencent | [CSP-Setup-Tencent-OIDC-ko](CSP-Setup-Tencent-OIDC-ko) | — |
+
+Values that break silently:
+
+- Alibaba OIDC fingerprint: register the SHA1 of the **last** certificate in the issuer's TLS chain, not the server certificate. A server certificate fingerprint stops matching when the certificate is renewed (`PublicKeyFingerprintMismatch`).
+- SAML providers (AWS, Alibaba, Tencent) hold a copy of the Keycloak realm signing certificate, and the Tencent OIDC IdentityKey holds a copy of the realm JWKS. Upload them again after a Keycloak key change or reinstall.
+- Alibaba SAML: the Keycloak SAML client ID must be `urn:alibaba:cloudcomputing` (it is the assertion audience).
+
 ## Environment Variables
 
 | Variable | Read in | Purpose |
