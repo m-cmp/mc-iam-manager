@@ -3,7 +3,7 @@
 
 services:
   mc-infra-connector:
-    version: 0.12.18
+    version: 0.14.1
     baseurl: http://mc-infra-connector:1024/spider
     auth:
       type: basic
@@ -11,13 +11,13 @@ services:
       password:
 
   mc-iam-manager:
-    version: 0.5.2
+    version: 1.0.0
     baseurl: http://mc-iam-manager:5000
     auth:
       type: bearer
 
   mc-infra-manager:
-    version: 0.12.9
+    version: 0.14.1
     baseurl: http://mc-infra-manager:1323/tumblebug
     auth:
       type: basic

@@ -15,25 +15,26 @@ Verified from the compose files on `main`.
 
 | Service (container name) | Image | `docker-compose-standalone.yaml` | `docker-compose.yaml` | `docker-compose.cert.yaml` |
 |---|---|:-:|:-:|:-:|
-| `mc-infra-connector` | `cloudbaristaorg/cb-spider:0.12.18` | yes | yes | |
-| `mc-infra-manager` | `cloudbaristaorg/cb-tumblebug:0.12.9` | yes | yes | |
-| `mc-infra-manager-etcd` | `gcr.io/etcd-development/etcd:v3.5.21` | yes | yes | |
+| `mc-infra-connector` | `cloudbaristaorg/cb-spider:0.14.1` | yes | yes | |
+| `mc-infra-connector-postgres` | `postgres:16-alpine` | yes | yes | |
+| `mc-infra-manager` | `cloudbaristaorg/cb-tumblebug:0.14.1` | yes | yes | |
+| `mc-infra-manager-etcd` | `gcr.io/etcd-development/etcd:v3.6.11` | yes | yes | |
 | `mc-infra-manager-postgres` | `postgres:16-alpine` | yes | yes | |
 | `mc-infra-manager-openbao` | `openbao/openbao:2.5.1` | yes | yes | |
-| `mc-iam-manager` (no fixed container name) | `cloudbaristaorg/mc-iam-manager:edge`, or a local build from `Dockerfile.mciammanager` | yes | yes | |
+| `mc-iam-manager` (no fixed container name) | `cloudbaristaorg/mc-iam-manager:1.0.0`, or a local build from `Dockerfile.mciammanager` | yes | yes | |
 | `mc-iam-manager-db` | `postgres:14-alpine` | yes | yes | |
 | `mc-iam-manager-kc` | `quay.io/keycloak/keycloak:24.0.1` | yes | yes | |
 | `mc-iam-manager-nginx` | `nginx:1.25-alpine` | yes (80, 443) | yes (80, 443, `MC_WEB_CONSOLE_FRONT_PORT`) | |
 | `mc-iam-manager-post-initial` (runs once, then exits) | `ubuntu:22.04` | yes | yes | |
 | `mc-web-console-db` | `postgres:14-alpine` | | yes | |
-| `mc-web-console-api` | `csescsta/mc-web-console-api:edge` | | yes | |
-| `mc-web-console-front` | `csescsta/mc-web-console-front:edge` | | yes | |
+| `mc-web-console-api` | `cloudbaristaorg/mc-web-console-api:1.0.0` | | yes | |
+| `mc-web-console-front` | `cloudbaristaorg/mc-web-console-front:1.0.0` | | yes | |
 | `mcmp-certbot` | `certbot/certbot:latest` | | | yes |
 
 Notes:
 
 - The `mc-iam-manager` service has no `container_name`, so Docker names it `<COMPOSE_PROJECT_NAME>-mc-iam-manager-1` (`mc-iam-manager-mc-iam-manager-1` with the default `COMPOSE_PROJECT_NAME=mc-iam-manager`). Use `docker compose logs mc-iam-manager` rather than `docker logs mc-iam-manager`. Other containers can still reach it by the service name `mc-iam-manager`.
-- The `mc-iam-manager` service defines both `build:` and `image:`. `docker compose build mc-iam-manager` builds from [`Dockerfile.mciammanager`](https://github.com/m-cmp/mc-iam-manager/blob/main/Dockerfile.mciammanager). `docker compose pull mc-iam-manager` pulls the prebuilt `edge` image.
+- The `mc-iam-manager` service defines both `build:` and `image:`. `docker compose build mc-iam-manager` builds from [`Dockerfile.mciammanager`](https://github.com/m-cmp/mc-iam-manager/blob/main/Dockerfile.mciammanager). `docker compose pull mc-iam-manager` pulls the prebuilt release image (`1.0.0`).
 - In the full set, the console front end is not published directly. nginx publishes `MC_WEB_CONSOLE_FRONT_PORT` (default 3001) and proxies it to `mc-web-console-front:3001`, over TLS in the HTTPS templates.
 - All state is kept in bind mounts under `./container-volume/`. No named volumes are declared.
 
@@ -42,7 +43,8 @@ Notes:
 ```mermaid
 flowchart LR
     etcd[mc-infra-manager-etcd] --> tb[mc-infra-manager]
-    spider[mc-infra-connector] --> tb
+    sppg[(mc-infra-connector-postgres)] -- healthy --> spider[mc-infra-connector]
+    spider --> tb
     tbpg[(mc-infra-manager-postgres)] -- healthy --> tb
     bao[mc-infra-manager-openbao] -- healthy --> tb
     db[(mc-iam-manager-db)] -- healthy --> iam[mc-iam-manager]

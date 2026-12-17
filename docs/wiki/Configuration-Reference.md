@@ -19,8 +19,6 @@ flowchart LR
 
 > **`.env.setup` vs `.env_sample`.** `.env.setup` is the current template: `installAll.sh` copies it and the image embeds it. [`.env_sample`](https://github.com/m-cmp/mc-iam-manager/blob/main/.env_sample) is legacy. It lacks variables that the compose files and scripts require (`MC_IAM_MANAGER_PUBLIC_DOMAIN`, `MC_IAM_MANAGER_PUBLIC_HOST`, `MC_IAM_MANAGER_NGINX_HTTP_PORT`, `MC_IAM_MANAGER_NGINX_HTTPS_PORT`, `MC_IAM_MANAGER_DB_HOST_PORT`, the `MC_INFRA_*` credentials and others). It also uses names that nothing reads (`CONSOLE_POSTGRES_*`, `HEALTH_CHECK_RETIES`, `UID`, `GID`). The one useful thing it has that `.env.setup` lacks is `SAML_CLIENT_ID_AWS` / `SAML_CLIENT_ID_ALIBABA` (read by the code, see below).
 
-> **Known defect in `.env.setup`:** `MC_IAM_MANAGER_HOST` is defined twice, and the last definition (`http://localhost:5000`) wins. That breaks the post-init container. See [Installation Guide, Known issue 1](Installation-Guide#before-you-start).
-
 ## Variables read by the mc-iam-manager binary
 
 Found by searching `os.Getenv` under [`src/`](https://github.com/m-cmp/mc-iam-manager/tree/main/src) (tests excluded). The [`iamtokenvalidator`](https://github.com/m-cmp/mc-iam-manager/tree/main/iamtokenvalidator) module reads no environment variables. Its configuration is the URL passed to `Init`.
@@ -113,7 +111,8 @@ The `mc-iam-manager` service in both compose files sets `DATABASE_URL` and `PORT
 | `MC_IAM_MANAGER_PUBLIC_HOST` | `https://${MC_IAM_MANAGER_PUBLIC_DOMAIN}` | Keycloak `KC_HOSTNAME_URL` (`${...}/auth`), `1_setup_auto.sh` Step 7 | Public base URL. `0_preset_local.sh` rewrites it to `http://`. |
 | `MC_IAM_MANAGER_CERT_EMAIL` | `mcmp@cloud-barista.org` | `docker-compose.cert.yaml` | Let's Encrypt account e-mail |
 | `MC_IAM_MANAGER_DOMAIN` | `mc-iam-manager` | presets (nginx upstream), `.env.setup` interpolation | Internal service name of mc-iam-manager. Do not change. |
-| `MC_IAM_MANAGER_HOST` | `http://${MC_IAM_MANAGER_DOMAIN}:${MC_IAM_MANAGER_PORT}`, overridden by a trailing `http://localhost:5000` | `1_setup_auto.sh`, `1_setup_manual.sh` | Base URL the setup scripts call. Must be `http://mc-iam-manager:5000` inside the post-init container. |
+| `MC_IAM_MANAGER_HOST` | `http://${MC_IAM_MANAGER_DOMAIN}:${MC_IAM_MANAGER_PORT}` | `1_setup_auto.sh` | Base URL the post-init container calls. Must be `http://mc-iam-manager:5000` inside the container. |
+| `MC_IAM_MANAGER_MANUAL_HOST` | not set (`http://localhost:${MC_IAM_MANAGER_PORT}`) | `1_setup_manual.sh` | Base URL the host-side manual setup script calls. |
 | `MC_IAM_MANAGER_KEYCLOAK_DOMAIN` | `mc-iam-manager-kc` | presets (nginx upstream) | Internal service name of Keycloak |
 | `MC_IAM_MANAGER_KEYCLOAK_PORT` | `8080` | compose (published port), presets | Keycloak host port and upstream port |
 | `MC_IAM_MANAGER_KEYCLOAK_DATABASE_NAME` | `mc_iam_keycloak_db` | compose (`KC_DB_URL`), `init-db.sh` | Keycloak database in the shared PostgreSQL |
@@ -126,7 +125,7 @@ The `mc-iam-manager` service in both compose files sets `DATABASE_URL` and `PORT
 | `MC_WEB_CONSOLE_FRONT_PORT` | `3001` | compose (full set), `1_setup_auto.sh` Step 7 | Console port, added to Keycloak redirect URIs |
 | `MC_WEB_CONSOLE_API_PORT`, `MC_WEB_CONSOLE_DB_HOST_PORT`, `MC_WEB_CONSOLE_POSTGRES_DB`, `MC_WEB_CONSOLE_POSTGRES_USER`, `MC_WEB_CONSOLE_POSTGRES_PASSWORD` | `3000`, `15433`, sample values | `docker-compose.yaml` only | mc-web-console services in the full set |
 | `MC_OBSERVABILITY_GRAFANA_PROXY_PORT`, `MC_COST_OPTIMIZER_FE_PROXY_PORT`, `MC_COST_OPTIMIZER_FE_PORT` | `3010`, `3011`, `7780` | nginx templates, `1_setup_auto.sh` Step 5-2 | iframe proxy ports for other frameworks |
-| `MC_COST_OPTIMIZER_BE_PORT`, `MC_COST_OPTIMIZER_ALARM_PORT`, `MC_WORKFLOW_MANAGER_PROXY_PORT`, `MC_DATA_MANAGER_PROXY_PORT`, `MC_APPLICATION_MANAGER_PROXY_PORT` | **missing** | `nginx.template.local.conf`, `0_preset_local.sh`, `0_preset_prod.sh` | Proxy ports. Missing values break the HTTP preset and the prod preset. See [Installation Guide, Known issue 2](Installation-Guide#before-you-start). |
+| `MC_COST_OPTIMIZER_BE_PORT`, `MC_COST_OPTIMIZER_ALARM_PORT`, `MC_WORKFLOW_MANAGER_PROXY_PORT`, `MC_DATA_MANAGER_PROXY_PORT`, `MC_APPLICATION_MANAGER_PROXY_PORT` | `9090`, `9000`, `18083`, `3300`, `18084` | `nginx.template.local.conf`, `0_preset_local.sh`, `0_preset_prod.sh` | Proxy ports nginx listens on inside its container (same values as mc-admin-cli). Missing values break the HTTP preset and the prod preset. |
 | `MC_COST_OPTIMIZER_FE_PUBLIC_HOST`, `MC_WORKFLOW_MANAGER_PUBLIC_HOST`, `MC_DATA_MANAGER_PUBLIC_HOST`, `MC_APPLICATION_MANAGER_PUBLIC_HOST` | missing | `1_setup_auto.sh` Step 5-2, `0_preset_local.sh` | Public iframe URLs. Step 5-2 is non-fatal. |
 | `MC_INFRA_CONNECTOR_PORT`, `MC_INFRA_MANAGER_PORT`, `MC_INFRA_MANAGER_ETCD_PORT`, `MC_INFRA_MANAGER_ETCD_PEER_PORT`, `MC_INFRA_MANAGER_POSTGRES_HOST_PORT`, `MC_INFRA_MANAGER_OPENBAO_PORT` | `1024`, `1323`, `2379`, `2380`, `6432`, `8200` | compose | Host ports of the infra frameworks |
 | `MC_INFRA_CONNECTOR_API_USERNAME`, `MC_INFRA_CONNECTOR_API_PASSWORD`, `MC_INFRA_MANAGER_API_USERNAME`, `MC_INFRA_MANAGER_API_PASSWORD` | `spider` | compose, `1_setup_auto.sh` Step 5-1 | Basic-auth credentials of cb-spider and cb-tumblebug, stored in the service registry |

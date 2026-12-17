@@ -80,6 +80,7 @@ fi
 # Expected running containers (defined in docker-compose.yaml)
 EXPECTED_CONTAINERS=(
     "mc-infra-connector"
+    "mc-infra-connector-postgres"
     "mc-infra-manager"
     "mc-infra-manager-etcd"
     "mc-infra-manager-postgres"

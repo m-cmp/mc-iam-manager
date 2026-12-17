@@ -24,7 +24,7 @@ docker compose logs --tail=100 mc-iam-manager
 
 **원인:** `/readyz`(컨테이너 헬스 체크)는 [Initial Setup](Initial-Setup)이 Keycloak realm과 클라이언트(Step 1), `mc-infra-manager` 레지스트리 항목(Step 5-1)을 만든 뒤에야 healthy가 됩니다. post-init 실행이 실패하면 서비스는 계속 unhealthy 상태로 남습니다. 흔한 원인은 다음과 같습니다.
 
-1. `MC_IAM_MANAGER_HOST`가 `http://localhost:5000`을 가리킴(다음 항목 참고).
+1. 이전 `.env.setup`에서 복사한 `.env`의 `MC_IAM_MANAGER_HOST`가 `http://localhost:5000`을 가리킴(다음 항목 참고).
 2. 스크립트 실행 시점에 mc-iam-manager가 아직 준비되지 않음(콜드 스타트 경쟁 조건). 컨테이너는 mc-iam-manager가 *시작*되기만 기다린 뒤 60초 대기합니다.
 3. mc-infra-manager가 정상이 아니어서 Step 6(`sync-projects`)이 실패함.
 
@@ -49,17 +49,19 @@ curl -s http://localhost:5000/readyz        # expect {"status":"healthy"}
 
 **증상:** post-init 로그에 `Target URL: http://localhost:5000/api/initial-admin`과 `Platform admin init HTTP Status: 000`이 표시됩니다.
 
-**원인:** [`.env.setup`](https://github.com/m-cmp/mc-iam-manager/blob/main/.env.setup)에 `MC_IAM_MANAGER_HOST`가 두 번 정의되어 있고, 마지막 줄 `MC_IAM_MANAGER_HOST=http://localhost:5000`이 적용됩니다. post-init 컨테이너 안에서 `localhost`는 컨테이너 자신입니다.
+**해당:** v1.0.0 이전 `.env.setup`으로 만든 `.env`를 계속 쓰는 기존 설치
 
-**해결:** `.env`에서 그 마지막 줄을 삭제하거나 `MC_IAM_MANAGER_HOST=http://mc-iam-manager:5000`으로 설정한 뒤 post-init 컨테이너를 재실행합니다(이전 항목 참고). 실제 적용값은 `docker compose config | grep MC_IAM_MANAGER_HOST`로 확인할 수 있습니다.
+**원인:** `.env`를 이전 `.env.setup`에서 복사했습니다. 이전 템플릿은 `MC_IAM_MANAGER_HOST`를 두 번 정의했고, 마지막 줄 `MC_IAM_MANAGER_HOST=http://localhost:5000`이 적용됩니다. post-init 컨테이너 안에서 `localhost`는 컨테이너 자신입니다. 현재 `.env.setup`은 한 번만 정의합니다.
+
+**해결:** `.env`에서 그 마지막 줄을 삭제하거나 `MC_IAM_MANAGER_HOST=http://mc-iam-manager:5000`으로 설정한 뒤 post-init 컨테이너를 재실행합니다(이전 항목 참고). `installAll.sh`는 이 줄을 지우지 않습니다. 실제 적용값은 `docker compose config | grep MC_IAM_MANAGER_HOST`로 확인할 수 있습니다.
 
 ### nginx가 계속 재시작됨: `invalid number of arguments in "listen" directive`
 
 **증상:** `./installAll.sh -m dev -d localhost` 실행 후 `mc-iam-manager-nginx`가 재시작을 반복합니다. `docker compose logs mc-iam-manager-nginx`에 `invalid number of arguments in "listen" directive`가 출력됩니다.
 
-**원인:** `nginx.template.local.conf`는 `MC_COST_OPTIMIZER_BE_PORT`, `MC_COST_OPTIMIZER_ALARM_PORT`, `MC_WORKFLOW_MANAGER_PROXY_PORT`, `MC_DATA_MANAGER_PROXY_PORT`, `MC_APPLICATION_MANAGER_PROXY_PORT`를 사용합니다. 이 변수들이 `.env.setup`에 없어서 `0_preset_local.sh`가 `listen ;`을 생성합니다.
+**원인:** `nginx.template.local.conf`는 `MC_COST_OPTIMIZER_BE_PORT`, `MC_COST_OPTIMIZER_ALARM_PORT`, `MC_WORKFLOW_MANAGER_PROXY_PORT`, `MC_DATA_MANAGER_PROXY_PORT`, `MC_APPLICATION_MANAGER_PROXY_PORT`를 사용합니다. 이전 `.env.setup`에서 복사한 `.env`에는 이 변수들이 없어서 `0_preset_local.sh`가 `listen ;`을 생성합니다. v1.0.0 이전 `.env.setup`으로 만든 `.env`를 계속 쓰는 기존 설치에 해당합니다.
 
-**해결:** 다섯 변수를 `.env`에 추가하고(값은 [설치 가이드의 알려진 이슈 2](Installation-Guide-ko#시작하기-전에) 참고) 다음을 실행합니다.
+**해결:** 다섯 변수(`MC_COST_OPTIMIZER_BE_PORT=9090`, `MC_COST_OPTIMIZER_ALARM_PORT=9000`, `MC_WORKFLOW_MANAGER_PROXY_PORT=18083`, `MC_DATA_MANAGER_PROXY_PORT=3300`, `MC_APPLICATION_MANAGER_PROXY_PORT=18084`, `.env.setup`·mc-admin-cli와 같은 값)를 `.env`에 추가하고(`installAll.sh`를 다시 실행해도 덧붙여집니다) 다음을 실행합니다.
 
 ```bash
 ./conf/mc-iam-manager/0_preset_local.sh
@@ -71,7 +73,7 @@ docker compose exec mc-iam-manager-nginx nginx -t
 
 **증상:** 인증서는 발급되었지만(`Certificate generation completed`) Step 3에서 실패합니다. `0_preset_prod.sh`가 `환경변수를 로드합니다...` 출력 직후 멈춥니다.
 
-**원인:** `0_preset_prod.sh`는 `set -euo pipefail`로 실행되며 `MC_COST_OPTIMIZER_BE_PORT` 등 관련 변수 다섯 개를 `grep`으로 읽습니다. `.env`에 키가 없으면 `grep`이 1을 반환하고 스크립트는 `nginx.conf`를 쓰기 전에 종료됩니다. nginx는 임시 HTTP 전용 설정(`cert pending`)으로 계속 서비스하는 상태로 남습니다.
+**원인:** `0_preset_prod.sh`는 `set -euo pipefail`로 실행되며 `MC_COST_OPTIMIZER_BE_PORT` 등 관련 변수 다섯 개를 `grep`으로 읽습니다. `.env`에 키가 없으면(v1.0.0 이전 `.env.setup`으로 만든 `.env`를 계속 쓰는 기존 설치) `grep`이 1을 반환하고 스크립트는 `nginx.conf`를 쓰기 전에 종료됩니다. nginx는 임시 HTTP 전용 설정(`cert pending`)으로 계속 서비스하는 상태로 남습니다.
 
 **해결:** 다섯 변수를 `.env`에 추가한 뒤(이전 항목 참고) `./conf/mc-iam-manager/0_preset_prod.sh`와 `docker compose restart mc-iam-manager-nginx`를 실행합니다. 인증서를 다시 발급할 필요는 없습니다.
 

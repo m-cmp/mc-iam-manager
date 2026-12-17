@@ -74,28 +74,7 @@ Running `./installAll.sh` with no options is fully interactive.
 
    > `.env_sample` is a legacy sample. It lacks variables the current compose files need (for example `MC_IAM_MANAGER_PUBLIC_DOMAIN` and the nginx port variables). Always start from `.env.setup`.
 
-3. Apply the workarounds for the two `.env.setup` defects below. Without them a standalone install fails.
-
-> **Known issue 1: `MC_IAM_MANAGER_HOST` is overridden to `http://localhost:5000`.**
-> The last line of [`.env.setup`](https://github.com/m-cmp/mc-iam-manager/blob/main/.env.setup) redefines `MC_IAM_MANAGER_HOST=http://localhost:5000`, which overrides the earlier `http://${MC_IAM_MANAGER_DOMAIN}:${MC_IAM_MANAGER_PORT}`. The initialization container `mc-iam-manager-post-initial` reads `.env` through `env_file` and calls the API at `$MC_IAM_MANAGER_HOST`. Inside that container `localhost:5000` is not mc-iam-manager, so [Initial Setup](Initial-Setup) Step 1 cannot connect. (`docker compose config` shows the effective value as `http://localhost:5000`.)
-> Workaround: delete that last line from `.env`, or change it to `MC_IAM_MANAGER_HOST=http://mc-iam-manager:5000`. Running `1_setup_manual.sh` from the host is the only case where `localhost:5000` is correct.
-
-> **Known issue 2: nginx port variables missing from `.env.setup`.**
-> [`nginx.template.local.conf`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/nginx.template.local.conf) contains `listen ${MC_COST_OPTIMIZER_BE_PORT};`, `listen ${MC_COST_OPTIMIZER_ALARM_PORT};`, `listen ${MC_WORKFLOW_MANAGER_PROXY_PORT};`, `listen ${MC_DATA_MANAGER_PROXY_PORT};` and `listen ${MC_APPLICATION_MANAGER_PROXY_PORT};`. None of these is defined in `.env.setup`, so the localhost (HTTP) preset generates `listen ;` and nginx refuses to start (`invalid number of arguments in "listen" directive`).
-> [`0_preset_prod.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_prod.sh) runs with `set -euo pipefail` and reads each of these variables with `grep`. A missing variable makes `grep` fail, and the script exits with status 1 before it writes `nginx.conf`.
-> Workaround: add the variables to `.env` before running `installAll.sh`. The values below match mc-admin-cli's defaults. Any unused port works for the localhost preset. The prod preset only needs the keys to exist.
->
-> ```bash
-> cat >> .env <<'EOF'
-> MC_COST_OPTIMIZER_BE_PORT=9090
-> MC_COST_OPTIMIZER_ALARM_PORT=9000
-> MC_WORKFLOW_MANAGER_PROXY_PORT=18083
-> MC_DATA_MANAGER_PROXY_PORT=3300
-> MC_APPLICATION_MANAGER_PROXY_PORT=18084
-> EOF
-> ```
->
-> The self-signed preset ([`0_preset_dev.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_dev.sh) with [`nginx.template.conf`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/nginx.template.conf)) is not affected.
+> **Upgrading an `.env` copied from an older `.env.setup`:** older templates lacked the five nginx proxy port variables (`MC_COST_OPTIMIZER_BE_PORT`, `MC_COST_OPTIMIZER_ALARM_PORT`, `MC_WORKFLOW_MANAGER_PROXY_PORT`, `MC_DATA_MANAGER_PROXY_PORT`, `MC_APPLICATION_MANAGER_PROXY_PORT`) and ended with `MC_IAM_MANAGER_HOST=http://localhost:5000`. `installAll.sh` appends missing variables from `.env.setup` to `.env`, but it does not remove lines. Delete that trailing `MC_IAM_MANAGER_HOST` line from an old `.env`, or the post-init container cannot reach mc-iam-manager. See [Troubleshooting](Troubleshooting#post-init-step-1-fails-with-http-status-000).
 
 ## Scenario A: development on a local PC (HTTP, `localhost`)
 
@@ -133,7 +112,7 @@ Steps performed (see the `prod)` branch of [`installAll.sh`](https://github.com/
 
 1. Writes a temporary HTTP-only `nginx.conf` that serves `/.well-known/acme-challenge/` from `container-volume/certbot/www`, then starts `mc-iam-manager-nginx`.
 2. Runs `docker compose -f docker-compose.cert.yaml --env-file .env up`. Certbot obtains a certificate for `MC_IAM_MANAGER_PUBLIC_DOMAIN` using `MC_IAM_MANAGER_CERT_EMAIL`, then the script `sudo chown`s `container-volume/` back to the current user.
-3. Runs [`conf/mc-iam-manager/0_preset_prod.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_prod.sh) to render the HTTPS `nginx.conf` from `nginx.template.conf`. This step requires the Known issue 2 workaround.
+3. Runs [`conf/mc-iam-manager/0_preset_prod.sh`](https://github.com/m-cmp/mc-iam-manager/blob/main/conf/mc-iam-manager/0_preset_prod.sh) to render the HTTPS `nginx.conf` from `nginx.template.conf`.
 4. Restarts nginx.
 
 Certificates are renewed automatically by cron. See [Certificates](Certificates#renewal).

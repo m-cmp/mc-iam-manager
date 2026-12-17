@@ -82,7 +82,7 @@ sed -i 's|^MC_IAM_MANAGER_PUBLIC_DOMAIN=.*|MC_IAM_MANAGER_PUBLIC_DOMAIN=203.0.11
 
 설치 스크립트는 임시 HTTP 전용 설정으로 nginx를 기동하고, certbot을 실행한 뒤, `0_preset_prod.sh`로 HTTPS 설정을 렌더링하고 nginx를 재시작합니다.
 
-> **알려진 이슈:** `.env.setup`을 수정하지 않은 상태에서는 `MC_COST_OPTIMIZER_BE_PORT` 등 관련 변수 다섯 개가 없고 스크립트가 `set -euo pipefail`로 실행되므로, `0_preset_prod.sh`가 `nginx.conf`를 쓰기 전에 종료 코드 1로 끝납니다. [설치 가이드의 알려진 이슈 2](Installation-Guide-ko#시작하기-전에)대로 먼저 변수를 추가하세요.
+> `0_preset_prod.sh`는 `set -euo pipefail`로 실행되며 `.env`에 `MC_COST_OPTIMIZER_BE_PORT` 등 프록시 포트 변수 다섯 개가 있어야 합니다. 이 변수들은 `.env.setup`에 있습니다. 이전 템플릿에서 복사한 `.env`에는 없을 수 있으니 [문제 해결](Troubleshooting-ko)을 참고하세요.
 
 ### 수동 발급
 

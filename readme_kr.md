@@ -66,7 +66,6 @@ cd mc-iam-manager
 cp .env.setup .env      # 기본 비밀번호와 시크릿을 여기서 변경
 ```
 
-처음 기동하기 전에 [설치 가이드](https://github.com/m-cmp/mc-iam-manager/wiki/Installation-Guide-ko)의 "시작하기 전에"에 있는 `.env` 우회 설정 2가지를 적용하세요.
 그다음 시나리오를 하나 고릅니다.
 
 | 시나리오 | 명령 | 접속 주소 |
