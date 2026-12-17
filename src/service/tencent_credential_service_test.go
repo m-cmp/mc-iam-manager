@@ -28,6 +28,9 @@ const (
 
 func tencentCredSvc(tencent *mockTencentCredService, authMethod constants.AuthMethod, cfgMethod model.AuthMethodType, idp string, cfg map[string]string, kc *mockKeycloakForCred) *CspCredentialService {
 	mapping := buildMapping(authMethod, idp, tencentRoleArn, cfgMethod, cfg)
+	if authMethod == constants.AuthMethodSAML {
+		mapping.CspRoles[0].ExtendedConfig = map[string]interface{}{"saml_client_id": "urn:tencent:cloud:saml"}
+	}
 	return newCredServiceWithMocks(credServiceDeps{
 		aws: &mockAwsCredService{}, gcp: &mockGcpCredService{}, alibaba: &mockAlibabaCredService{}, azure: &mockAzureCredService{},
 		tencent: tencent, ibm: &mockIbmCredService{}, kc: kc,
