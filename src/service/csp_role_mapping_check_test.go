@@ -48,3 +48,37 @@ func TestValidateCspRoleForMapping_LoadsLinkedConfig(t *testing.T) {
 	assert.NoError(t, svc.ValidateCspRoleForMapping(linked.ID, constants.AuthMethodOIDC, "aws"))
 	assert.True(t, IsCspRoleRequestError(svc.ValidateCspRoleForMapping(legacy.ID, constants.AuthMethodOIDC, "aws")))
 }
+
+// SECRET_KEY 는 identifier 를 쓰지 않으므로 비어 있어도 매핑할 수 있다. OIDC·SAML 은 그대로 거부, 다른 검사는 유지
+func TestValidateCspRoleForMapping_SecretKeyWithoutIdentifiers(t *testing.T) {
+	cfgID := uint(7)
+	empty := &model.CspRole{ID: 7, Name: "mciam-nhn-secret", CspType: "nhn", CspIdpConfigID: &cfgID}
+	skCfg := &model.CspIdpConfig{ID: cfgID, AuthMethod: model.AuthMethodSecretKey}
+
+	assert.NoError(t, validateCspRoleForMapping(empty, skCfg, constants.AuthMethodSecretKey, "nhn"))
+
+	for _, m := range []model.AuthMethodType{model.AuthMethodOIDC, model.AuthMethodSAML} {
+		cfg := &model.CspIdpConfig{ID: cfgID, AuthMethod: m}
+		err := validateCspRoleForMapping(empty, cfg, constants.AuthMethod(m), "nhn")
+		require.True(t, IsCspRoleRequestError(err), "%s 는 identifier 가 필요하다", m)
+		assert.Contains(t, err.Error(), "idp_identifier is empty")
+		assert.Contains(t, err.Error(), "iam_identifier is empty")
+	}
+
+	// identifier 이외의 검사는 SECRET_KEY 에도 그대로
+	assert.Contains(t, validateCspRoleForMapping(empty, nil, constants.AuthMethodSecretKey, "nhn").Error(), "IdP config is not linked")
+	err := validateCspRoleForMapping(empty, &model.CspIdpConfig{ID: cfgID, AuthMethod: model.AuthMethodOIDC}, constants.AuthMethodSecretKey, "nhn")
+	assert.Contains(t, err.Error(), "does not match IdP config authMethod")
+	assert.NotContains(t, err.Error(), "identifier", "SECRET_KEY 매핑 요청이면 identifier 는 문제로 보지 않는다")
+	assert.Contains(t, validateCspRoleForMapping(empty, skCfg, constants.AuthMethodSecretKey, "azure").Error(), "cspType azure does not match")
+}
+
+// 서비스 메서드(매핑 API 가 부르는 경로)도 DB 의 SECRET_KEY Config 로 같은 판정을 한다
+func TestValidateCspRoleForMapping_SecretKeyFromDB(t *testing.T) {
+	svc := newTestCspRoleService(t)
+	cfg := seedIdpConfig(t, svc.db, "ncp-sk", "ncp", model.AuthMethodSecretKey, true, map[string]string{"access_key_id": "AK", "secret_access_key": "SK"})
+	role := &model.CspRole{Name: "mciam-ncp-secret", CspType: "ncp"}
+	applyCspIdpConfig(role, cfg)
+	require.NoError(t, svc.cspRoleRepo.CreateCspRoleRecord(role))
+	assert.NoError(t, svc.ValidateCspRoleForMapping(role.ID, constants.AuthMethodSecretKey, "ncp"))
+}

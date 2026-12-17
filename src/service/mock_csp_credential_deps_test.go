@@ -43,9 +43,18 @@ type mockGcpCredService struct {
 	exchangeErr    error
 	genResult      *model.CspCredentialResponse
 	genErr         error
+
+	// ExchangeTokenAndImpersonate 에 넘어온 값 (디스패처 테스트용)
+	calls         int
+	lastWif       string
+	lastSA        string
+	lastToken     string
+	lastTokenType string
 }
 
 func (m *mockGcpCredService) ExchangeTokenAndImpersonate(_ context.Context, wif, sa, token, tokenType string) (*model.CspCredentialResponse, error) {
+	m.calls++
+	m.lastWif, m.lastSA, m.lastToken, m.lastTokenType = wif, sa, token, tokenType
 	return m.result, m.err
 }
 
@@ -64,6 +73,14 @@ type mockAlibabaCredService struct {
 	err        error
 	oidcResult *model.CspCredentialResponse
 	oidcErr    error
+
+	// AssumeRoleWithOIDC 에 넘어온 값 (디스패처 테스트용)
+	oidcCalls        int
+	lastOidcProvider string
+	lastOidcRole     string
+	lastOidcToken    string
+	lastOidcRegion   string
+	lastOidcAudience string
 }
 
 func (m *mockAlibabaCredService) AssumeRoleWithSAML(_ context.Context, samlProviderArn, roleArn, samlAssertion, region string) (*model.CspCredentialResponse, error) {
@@ -71,6 +88,8 @@ func (m *mockAlibabaCredService) AssumeRoleWithSAML(_ context.Context, samlProvi
 }
 
 func (m *mockAlibabaCredService) AssumeRoleWithOIDC(_ context.Context, oidcProviderArn, roleArn, oidcToken, region, audience string) (*model.CspCredentialResponse, error) {
+	m.oidcCalls++
+	m.lastOidcProvider, m.lastOidcRole, m.lastOidcToken, m.lastOidcRegion, m.lastOidcAudience = oidcProviderArn, roleArn, oidcToken, region, audience
 	if m.oidcResult != nil || m.oidcErr != nil {
 		return m.oidcResult, m.oidcErr
 	}
@@ -82,9 +101,17 @@ func (m *mockAlibabaCredService) AssumeRoleWithOIDC(_ context.Context, oidcProvi
 type mockAzureCredService struct {
 	result *model.CspCredentialResponse
 	err    error
+
+	// GetTokenByFederatedCredential 에 넘어온 값 (디스패처 테스트용)
+	calls      int
+	lastTenant string
+	lastClient string
+	lastJWT    string
 }
 
 func (m *mockAzureCredService) GetTokenByFederatedCredential(_ context.Context, tenantID, clientID, keycloakJWT string) (*model.CspCredentialResponse, error) {
+	m.calls++
+	m.lastTenant, m.lastClient, m.lastJWT = tenantID, clientID, keycloakJWT
 	return m.result, m.err
 }
 

@@ -557,7 +557,7 @@ await api('GET', '/api/roles/csp-roles/id/<ROLE_ID>');   // 매핑 확인
 
 - 하나의 역할에 CSP별·인증방식별로 여러 CSP Role을 매핑할 수 있습니다.
 - **같은 역할 + CSP + 인증방식 조합에 CSP Role을 둘 이상 매핑하지 마세요.** 우선순위 규칙이 없어 첫 번째 것만 쓰입니다.
-- 매핑할 CSP Role은 IdP Config가 연결돼 있고, 인증방식·CSP 타입이 맞고, IDP·IAM Identifier가 채워져 있어야 합니다(아니면 400).
+- 매핑할 CSP Role은 IdP Config가 연결돼 있고, 인증방식·CSP 타입이 맞고, IDP·IAM Identifier가 채워져 있어야 합니다(아니면 400). SECRET_KEY 는 Identifier 를 쓰지 않아 비어 있어도 됩니다.
 
 ### 6-2. 사용자에게 워크스페이스 역할 할당
 

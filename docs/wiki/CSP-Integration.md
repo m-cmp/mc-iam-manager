@@ -56,7 +56,7 @@ When the CSP role has no linked `CspIdpConfig`, AWS, GCP and Alibaba default to 
 
 ## SECRET_KEY
 
-`SECRET_KEY` returns a long-lived credential stored in the IdP config instead of calling an STS. The CSP role's IdP and IAM identifiers are not used.
+`SECRET_KEY` returns a long-lived credential stored in the IdP config instead of calling an STS. The CSP role's IdP and IAM identifiers are not used and may be empty: mapping a `SECRET_KEY` CSP role to a workspace role does not require them, and readiness does not report them as missing.
 
 | CSP | Required `config` keys | Response `credential` keys |
 |---|---|---|

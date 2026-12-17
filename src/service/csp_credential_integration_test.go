@@ -42,7 +42,8 @@ func initGormDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-// findCspRole DB에서 csp_type + auth_method에 맞는 첫 번째 활성 CspRole 반환 (없으면 skip)
+// findCspRole DB에서 csp_type + auth_method에 맞는 CspRole 중 id 가 가장 작은 것을 반환 (없으면 skip).
+// 같은 칸에 CspRole 이 여럿이면 선택이 바뀌지 않도록 id 순으로 고정하고, 고른 id 와 후보 수를 로그에 남긴다.
 func findCspRole(t *testing.T, db *gorm.DB, cspType string, authMethod model.AuthMethodType) *model.CspRole {
 	t.Helper()
 	var roles []model.CspRole
@@ -50,12 +51,14 @@ func findCspRole(t *testing.T, db *gorm.DB, cspType string, authMethod model.Aut
 		Joins("JOIN mcmp_csp_idp_configs ON mcmp_csp_idp_configs.id = mcmp_role_csp_roles.csp_idp_config_id").
 		Where("mcmp_role_csp_roles.csp_type = ? AND mcmp_csp_idp_configs.auth_method = ? AND mcmp_role_csp_roles.deleted_at IS NULL",
 			cspType, string(authMethod)).
+		Order("mcmp_role_csp_roles.id").
 		Find(&roles).Error
 	if err != nil || len(roles) == 0 {
 		t.Skipf("DB에 %s/%s CspRole 없음 — 건너뜁니다", cspType, authMethod)
 	}
 	r := roles[0]
-	if r.IdpIdentifier == "" || r.IamIdentifier == "" {
+	t.Logf("findCspRole %s/%s: CspRole id=%d (%s), 후보 %d개", cspType, authMethod, r.ID, r.Name, len(roles))
+	if authMethod != model.AuthMethodSecretKey && (r.IdpIdentifier == "" || r.IamIdentifier == "") {
 		t.Skipf("CspRole(id=%d) IdpIdentifier 또는 IamIdentifier 미설정 — 건너뜁니다", r.ID)
 	}
 	return &r
@@ -120,14 +123,14 @@ func TestIntegrationCred_AWS_SAML(t *testing.T) {
 
 	providerArn := cspRole.IdpIdentifier
 	roleArn := cspRole.IamIdentifier
-	samlClientID := envOrDefault("TEST_KC_SAML_CLIENT_ID", "urn:amazon:webservices")
-	if v, ok := cspRole.ExtendedConfig["saml_client_id"].(string); ok && v != "" {
-		samlClientID = v
-	}
+	// 발급 디스패처와 같은 함수로 SAML 클라이언트와 발급 방식을 정한다.
+	// 소속 IdP Config 에 saml_client_id 가 있으면 서비스 계정 방식(mciam-saml-issue 교환), 없으면 password grant.
+	samlClientID, err := userSamlClientID(cspRole)
+	require.NoError(t, err, "CspRole(id=%d) 의 사용자용 saml_client_id", cspRole.ID)
+	t.Logf("AWS SAML: saml_client_id=%s, service account=%t", samlClientID, samlIssueByServiceAccount(cspRole))
 	ctx := context.Background()
 
-	kcSvc := NewKeycloakService()
-	assertion, err := kcSvc.GetSamlAssertionByServiceAccount(ctx, samlClientID)
+	assertion, err := issueAwsSamlAssertion(ctx, cspRole, samlClientID, NewKeycloakService(), nil)
 	require.NoError(t, err, "Keycloak SAML assertion 발급 실패")
 	require.NotEmpty(t, assertion)
 	t.Logf("KC SAML assertion len=%d", len(assertion))
